@@ -1,6 +1,34 @@
-// Cloudflare Worker: relays weather and city-search requests to Open-Meteo
-// (so old browsers only need to trust this site's certificate) and serves
-// the dashboard files.
+// Melbourne Weather Monitor - Cloudflare Worker
+//
+// Fetches Bureau of Meteorology (BOM) data, merges it into one small JSON
+// document for the dashboard, and serves the dashboard files.
+//
+//   GET /api/bom          observations + forecast for one location
+//   GET /api/bom/search   find an Australian town by name
+//
+// Weather data (c) Commonwealth of Australia, Bureau of Meteorology.
+// Observations: the BOM 72-hour station feed (half-hourly).
+// Forecasts:    the BOM weather API that powers bom.gov.au and the BOM app.
+// Gaps:         BOM publishes no pressure/humidity forecast, no UV history and
+//               only ~3 days of wind forecast. Open-Meteo fills ONLY those
+//               missing values; anything BOM supplies always wins.
+
+const BOM_API = "https://api.weather.bom.gov.au/v1";
+const BOM_FWO = "https://www.bom.gov.au/fwo";
+const OPEN_METEO = "https://api.open-meteo.com/v1/forecast";
+const USER_AGENT =
+  "Mozilla/5.0 (compatible; MelbourneWeatherMonitor/1.0; personal non-commercial dashboard)";
+
+// How long Cloudflare may reuse a BOM answer (seconds). BOM only updates
+// observations every 30 minutes and forecasts a few times a day, so this keeps
+// load on BOM very low even with the page refreshing every hour.
+const OBS_TTL = 600;
+const FORECAST_TTL = 900;
+const LOOKUP_TTL = 86400;
+
+const HISTORY_DAYS = 3;     // whole days of observations to show before today
+const FORECAST_DAYS = 7;    // days of forecast after today
+const FULL_DAY_OBS = 44;    // half-hourly readings needed to call a day complete
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -8,55 +36,475 @@ const CORS = {
   "Access-Control-Allow-Headers": "Content-Type"
 };
 
-// Copy of the upstream response with CORS headers, so a page hosted on
-// another address (for example github.io) is allowed to read it.
-function withCors(response) {
-  const out = new Response(response.body, response);
-  Object.keys(CORS).forEach(function (name) {
-    out.headers.set(name, CORS[name]);
+function reply(body, status, maxAge) {
+  return new Response(JSON.stringify(body), {
+    status: status || 200,
+    headers: Object.assign({
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": maxAge ? "public, max-age=" + maxAge : "no-store"
+    }, CORS)
+  });
+}
+
+// ---------- fetching ----------
+
+async function fromBom(url, label, ttl) {
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: { "User-Agent": USER_AGENT, "Accept": "application/json" },
+      cf: {
+        cacheEverything: true,
+        cacheTtlByStatus: { "200-299": ttl, "400-599": 0 }
+      }
+    });
+  } catch (e) {
+    throw new Error(label + ": could not connect (" + e.message + ")");
+  }
+  if (!res.ok) throw new Error(label + ": HTTP " + res.status);
+  try {
+    return await res.json();
+  } catch (e) {
+    throw new Error(label + ": reply was not valid JSON");
+  }
+}
+
+// ---------- small helpers ----------
+
+function num(v) {
+  if (v === null || v === undefined || v === "" || v === "-") return null;
+  const n = Number(v);
+  return isFinite(n) ? n : null;
+}
+
+function mean(list) {
+  return list.length ? list.reduce((a, b) => a + b, 0) / list.length : null;
+}
+
+function maxOf(list) { return list.length ? Math.max.apply(null, list) : null; }
+function minOf(list) { return list.length ? Math.min.apply(null, list) : null; }
+
+function present(list) { return list.filter((v) => v !== null); }
+
+function validTimeZone(tz) {
+  try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; }
+  catch (e) { return false; }
+}
+
+// Returns a function turning a Date into the local {date:"YYYY-MM-DD", hour}
+// for the given IANA time zone.
+function localiser(tz) {
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  });
+  return function (d) {
+    const p = {};
+    fmt.formatToParts(d).forEach((x) => { p[x.type] = x.value; });
+    return {
+      date: p.year + "-" + p.month + "-" + p.day,
+      hour: Number(p.hour) % 24,
+      minute: Number(p.minute)
+    };
+  };
+}
+
+function addDays(dateStr, n) {
+  const a = dateStr.split("-").map(Number);
+  return new Date(Date.UTC(a[0], a[1] - 1, a[2] + n)).toISOString().slice(0, 10);
+}
+
+// ---------- observations (BOM 72-hour station feed) ----------
+
+function readObservations(raw) {
+  const block = raw && raw.observations;
+  const rows = block && block.data;
+  if (!Array.isArray(rows) || !rows.length) {
+    throw new Error("observations: BOM sent no readings");
+  }
+  const header = (block.header && block.header[0]) || {};
+  const list = [];
+  rows.forEach((r) => {
+    const t = String(r.local_date_time_full || "");
+    if (!/^\d{12}/.test(t)) return;
+    list.push({
+      stamp: t.slice(0, 12),
+      date: t.slice(0, 4) + "-" + t.slice(4, 6) + "-" + t.slice(6, 8),
+      time: t.slice(8, 10) + ":" + t.slice(10, 12),
+      temp: num(r.air_temp),
+      humidity: num(r.rel_hum),
+      pressure: num(r.press_msl),
+      wind: num(r.wind_spd_kmh),
+      gust: num(r.gust_kmh),
+      dir: r.wind_dir && r.wind_dir !== "-" ? String(r.wind_dir) : null
+    });
+  });
+  if (!list.length) throw new Error("observations: BOM readings were unreadable");
+  list.sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : 0));
+  return {
+    station: header.name || rows[0].name || "BOM station",
+    issued: header.refresh_message || null,
+    rows: list
+  };
+}
+
+function groupObservations(rows) {
+  const byDate = {};
+  rows.forEach((r) => {
+    const d = byDate[r.date] || (byDate[r.date] =
+      { temp: [], pressure: [], humidity: [], wind: [], count: 0 });
+    d.count++;
+    d.temp.push(r.temp);
+    d.pressure.push(r.pressure);
+    d.humidity.push(r.humidity);
+    d.wind.push(r.wind);
+  });
+  return byDate;
+}
+
+// ---------- forecast (BOM weather API) ----------
+
+function readDaily(raw, local) {
+  const items = raw && raw.data;
+  if (!Array.isArray(items) || !items.length) {
+    throw new Error("forecast: BOM sent no daily forecast");
+  }
+  const out = [];
+  items.forEach((it) => {
+    const when = new Date(it.date);
+    if (isNaN(when.getTime())) return;
+    out.push({
+      date: local(when).date,
+      tempMax: num(it.temp_max),
+      tempMin: num(it.temp_min),
+      uv: it.uv ? num(it.uv.max_index) : null,
+      rainChance: it.rain ? num(it.rain.chance) : null
+    });
+  });
+  if (!out.length) throw new Error("forecast: BOM daily dates were unreadable");
+  return { days: out, issued: (raw.metadata && raw.metadata.issue_time) || null };
+}
+
+function readThreeHourly(raw, local) {
+  const items = raw && raw.data;
+  if (!Array.isArray(items)) return [];
+  const out = [];
+  items.forEach((it) => {
+    const when = new Date(it.time);
+    if (isNaN(when.getTime())) return;
+    const l = local(when);
+    out.push({
+      at: when.getTime(),
+      date: l.date,
+      temp: num(it.temp),
+      wind: it.wind ? num(it.wind.speed_kilometre) : null,
+      dir: it.wind && it.wind.direction ? String(it.wind.direction) : null
+    });
   });
   return out;
 }
 
+// ---------- gap filler (Open-Meteo) ----------
+
+function readOpenMeteo(raw) {
+  const h = raw && raw.hourly;
+  if (!h || !Array.isArray(h.time) || !h.time.length) {
+    throw new Error("gap-fill: Open-Meteo sent no hourly data");
+  }
+  const byDate = {};
+  const byHour = {};
+  h.time.forEach((t, i) => {
+    const date = String(t).slice(0, 10);
+    const d = byDate[date] || (byDate[date] =
+      { temp: [], pressure: [], humidity: [], uv: [], wind: [] });
+    const row = {
+      temp: num(h.temperature_2m && h.temperature_2m[i]),
+      pressure: num(h.pressure_msl && h.pressure_msl[i]),
+      humidity: num(h.relative_humidity_2m && h.relative_humidity_2m[i]),
+      uv: num(h.uv_index && h.uv_index[i]),
+      wind: num(h.wind_speed_10m && h.wind_speed_10m[i])
+    };
+    byHour[String(t)] = row;
+    Object.keys(row).forEach((k) => { if (row[k] !== null) d[k].push(row[k]); });
+  });
+  return { byDate: byDate, byHour: byHour };
+}
+
+function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+// ---------- put it all together ----------
+
+async function buildWeather(params) {
+  const geohash = params.geohash;
+  const warnings = [];
+
+  let tz = params.tz;
+  let lat = params.lat;
+  let lon = params.lon;
+  let place = null;
+  if (!tz || lat === null || lon === null) {
+    try {
+      const loc = await fromBom(BOM_API + "/locations/" + geohash, "location", LOOKUP_TTL);
+      place = loc && loc.data;
+      if (!tz) tz = place && place.timezone;
+      if (lat === null && place) lat = num(place.latitude);
+      if (lon === null && place) lon = num(place.longitude);
+    } catch (e) {
+      warnings.push(e.message);
+    }
+    if (!tz) {
+      tz = "Australia/Melbourne";
+      warnings.push("location: time zone unknown, assumed Australia/Melbourne");
+    }
+  }
+  const local = localiser(tz);
+
+  const jobs = {
+    daily: fromBom(BOM_API + "/locations/" + geohash + "/forecasts/daily",
+                   "forecast", FORECAST_TTL),
+    hourly: fromBom(BOM_API + "/locations/" + geohash.slice(0, -1) + "/forecasts/3-hourly",
+                    "3-hourly forecast", FORECAST_TTL)
+  };
+  if (params.product && params.station) {
+    jobs.obs = fromBom(BOM_FWO + "/" + params.product + "/" + params.product + "." +
+                       params.station + ".json", "observations", OBS_TTL);
+  } else {
+    jobs.now = fromBom(BOM_API + "/locations/" + geohash + "/observations",
+                       "current observation", OBS_TTL);
+  }
+
+  if (lat !== null && lon !== null) {
+    jobs.meteo = fromBom(OPEN_METEO + "?latitude=" + lat + "&longitude=" + lon +
+      "&hourly=temperature_2m,relative_humidity_2m,pressure_msl,uv_index,wind_speed_10m" +
+      "&past_days=" + HISTORY_DAYS + "&forecast_days=" + (FORECAST_DAYS + 1) +
+      "&timezone=" + encodeURIComponent(tz), "gap-fill (Open-Meteo)", FORECAST_TTL);
+  } else {
+    warnings.push("gap-fill: no coordinates for this location");
+  }
+
+  const names = Object.keys(jobs);
+  const settled = await Promise.allSettled(names.map((n) => jobs[n]));
+  const got = {};
+  names.forEach((n, i) => {
+    if (settled[i].status === "fulfilled") got[n] = settled[i].value;
+    else warnings.push(settled[i].reason.message);
+  });
+
+  let obs = null, daily = null, hourly = [], meteo = null;
+  if (got.obs) {
+    try { obs = readObservations(got.obs); } catch (e) { warnings.push(e.message); }
+  }
+  if (got.daily) {
+    try { daily = readDaily(got.daily, local); } catch (e) { warnings.push(e.message); }
+  }
+  if (got.hourly) {
+    try { hourly = readThreeHourly(got.hourly, local); } catch (e) { warnings.push(e.message); }
+  }
+
+  if (got.meteo) {
+    try { meteo = readOpenMeteo(got.meteo); } catch (e) { warnings.push(e.message); }
+  }
+
+  if (!obs && !daily && !meteo) {
+    const err = new Error("BOM data unavailable - " + warnings.join("; "));
+    err.warnings = warnings;
+    throw err;
+  }
+
+  const today = local(new Date()).date;
+  const first = addDays(today, -HISTORY_DAYS);
+  const last = addDays(today, FORECAST_DAYS);
+
+  const observed = obs ? groupObservations(obs.rows) : {};
+  const forecast = {};
+  if (daily) daily.days.forEach((d) => { forecast[d.date] = d; });
+
+  const windForecast = {};
+  hourly.forEach((h) => {
+    (windForecast[h.date] || (windForecast[h.date] = [])).push(h.wind);
+  });
+
+  const days = [];
+  const filledFields = {};
+  for (let date = first; date <= last; date = addDays(date, 1)) {
+    const o = observed[date];
+    const f = forecast[date];
+    const m = meteo && meteo.byDate[date];
+    if (!o && !f && !m) continue;
+
+    const temps = present([].concat(o ? o.temp : [], f ? [f.tempMax] : []));
+    const lows = present([].concat(o ? o.temp : [], f ? [f.tempMin] : []));
+    const windObs = o ? present(o.wind) : [];
+    const windFc = present(windForecast[date] || []);
+
+    const day = {
+      date: date,
+      temp: maxOf(temps),
+      tempMin: minOf(lows),
+      pressure: o ? mean(present(o.pressure)) : null,
+      humidity: o ? mean(present(o.humidity)) : null,
+      uv: f ? f.uv : null,
+      wind: windObs.length ? mean(windObs) : mean(windFc),
+      rainChance: f ? f.rainChance : null,
+      readings: o ? o.count : 0,
+      partial: !!o && date !== today && o.count < FULL_DAY_OBS,
+      filled: []
+    };
+
+    // Open-Meteo only supplies values BOM did not.
+    if (m) {
+      const gap = {
+        temp: maxOf(m.temp), tempMin: minOf(m.temp), pressure: mean(m.pressure),
+        humidity: mean(m.humidity), uv: maxOf(m.uv), wind: mean(m.wind)
+      };
+      Object.keys(gap).forEach((k) => {
+        if (day[k] === null && gap[k] !== null) {
+          day[k] = gap[k];
+          day.filled.push(k);
+          filledFields[k] = true;
+        }
+      });
+    }
+    days.push(day);
+  }
+
+  // Current conditions: latest station reading, else BOM's current observation,
+  // else the nearest 3-hourly forecast.
+  let current = null;
+  if (obs) {
+    const r = obs.rows[obs.rows.length - 1];
+    current = {
+      temp: r.temp, humidity: r.humidity, pressure: r.pressure,
+      wind: r.wind, windDir: r.dir, gust: r.gust,
+      observedAt: r.date + " " + r.time, from: "station"
+    };
+  } else if (got.now && got.now.data) {
+    const n = got.now.data;
+    current = {
+      temp: num(n.temp), humidity: num(n.humidity), pressure: null,
+      wind: n.wind ? num(n.wind.speed_kilometre) : null,
+      windDir: n.wind && n.wind.direction ? String(n.wind.direction) : null,
+      gust: n.gust ? num(n.gust.speed_kilometre) : null,
+      observedAt: null, from: "bom-current"
+    };
+  }
+  if (!current || current.temp === null) {
+    let best = null;
+    hourly.forEach((h) => {
+      if (!best || Math.abs(h.at - Date.now()) < Math.abs(best.at - Date.now())) best = h;
+    });
+    if (best) {
+      current = Object.assign({
+        humidity: null, pressure: null, gust: null, observedAt: null
+      }, current || {}, {
+        temp: best.temp, wind: best.wind, windDir: best.dir, from: "forecast"
+      });
+    }
+  }
+  if (current) {
+    current.filled = [];
+    const now = local(new Date());
+    const hourNow = meteo && meteo.byHour[now.date + "T" + pad2(now.hour) + ":00"];
+    if (hourNow) {
+      ["pressure", "humidity", "wind"].forEach((k) => {
+        if (current[k] === null || current[k] === undefined) {
+          if (hourNow[k] !== null) { current[k] = hourNow[k]; current.filled.push(k); }
+        }
+      });
+    }
+  }
+  const todayRow = days.filter((d) => d.date === today)[0];
+  if (current) {
+    current.uv = todayRow ? todayRow.uv : null;
+    if (todayRow && todayRow.filled.indexOf("uv") >= 0) current.filled.push("uv");
+  }
+
+  return {
+    source: "Bureau of Meteorology",
+    timezone: tz,
+    place: place ? { name: place.name, state: place.state } : null,
+    station: obs ? obs.station : null,
+    today: today,
+    current: current,
+    days: days,
+    issued: {
+      observations: obs ? obs.issued : null,
+      forecast: daily ? daily.issued : null
+    },
+    gapFill: { source: "Open-Meteo", used: Object.keys(filledFields) },
+    warnings: warnings
+  };
+}
+
+async function searchPlaces(q) {
+  const raw = await fromBom(BOM_API + "/locations?search=" + encodeURIComponent(q),
+                            "search", LOOKUP_TTL);
+  const items = Array.isArray(raw && raw.data) ? raw.data : [];
+  return {
+    results: items.slice(0, 8).map((p) => ({
+      name: p.name, state: p.state || "", postcode: p.postcode || "", geohash: p.geohash
+    })).filter((p) => p.name && p.geohash)
+  };
+}
+
+// ---------- routing ----------
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const path = url.pathname;
 
-    // Answer browser pre-flight checks for the API routes
-    if (request.method === "OPTIONS" && url.pathname.indexOf("/api/") === 0) {
+    if (request.method === "OPTIONS" && path.indexOf("/api/") === 0) {
       return new Response(null, { status: 204, headers: CORS });
     }
 
-    // Weather forecast proxy
-    if (url.pathname === "/api/weather") {
-      const upstream = new URL(
-        "https://api.open-meteo.com/v1/forecast"
-      );
+    if (path === "/api/bom") {
+      const q = url.searchParams;
+      const geohash = (q.get("geohash") || "").toLowerCase();
+      const product = q.get("product") || "";
+      const station = q.get("station") || "";
+      const tz = q.get("tz") || "";
+      const lat = q.get("lat") === null ? null : num(q.get("lat"));
+      const lon = q.get("lon") === null ? null : num(q.get("lon"));
 
-      upstream.search = url.search;
+      if (!/^[0-9b-hjkmnp-z]{6,9}$/.test(geohash)) {
+        return reply({ error: "geohash parameter missing or invalid" }, 400);
+      }
+      if ((product || station) &&
+          !(/^ID[A-Z]\d{5}$/.test(product) && /^\d{5,6}$/.test(station))) {
+        return reply({ error: "product/station parameters invalid" }, 400);
+      }
+      if ((q.get("lat") !== null && (lat === null || lat < -90 || lat > 90)) ||
+          (q.get("lon") !== null && (lon === null || lon < -180 || lon > 180))) {
+        return reply({ error: "lat/lon parameters invalid" }, 400);
+      }
+      if (tz && !validTimeZone(tz)) {
+        return reply({ error: "tz parameter invalid" }, 400);
+      }
 
-      return withCors(await fetch(upstream.toString()));
+      try {
+        return reply(await buildWeather({ geohash, product, station, tz, lat, lon }), 200, 300);
+      } catch (e) {
+        return reply({ error: e.message, warnings: e.warnings || [] }, 502);
+      }
     }
 
-    // City search proxy
-    if (url.pathname === "/api/geocode") {
-      const upstream = new URL(
-        "https://geocoding-api.open-meteo.com/v1/search"
-      );
-
-      upstream.search = url.search;
-
-      return withCors(await fetch(upstream.toString()));
+    if (path === "/api/bom/search") {
+      const term = (url.searchParams.get("q") || "").trim();
+      if (term.length < 2 || term.length > 60) {
+        return reply({ error: "search text must be 2 to 60 characters" }, 400);
+      }
+      try {
+        return reply(await searchPlaces(term), 200, 3600);
+      } catch (e) {
+        return reply({ error: e.message }, 502);
+      }
     }
 
-    // Serve the dashboard
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
 
-    return new Response(
-      "Dashboard files are not configured yet.",
-      { status: 503 }
-    );
+    return new Response("Dashboard files are not configured yet.", { status: 503 });
   }
 };
