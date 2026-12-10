@@ -3,7 +3,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=5, user-scalable=yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Melbourne Weather">
@@ -157,7 +157,7 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
   <div class="card">
     <div class="card-label">UV Index</div>
     <div class="card-value uv" id="uv">--</div>
-    <div class="card-small">UV index</div>
+    <div class="card-small">Daily maximum</div>
   </div>
 
   <div class="card">
@@ -174,7 +174,7 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
 
 <div class="chart-panel">
   <div class="chart-heading">
-    <h2>15 Day Weather History &amp; Forecast</h2>
+    <h2>Last 3 Days &amp; 7 Day Forecast</h2>
     <span class="subtitle">DAILY VALUES</span>
   </div>
 
@@ -190,10 +190,11 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
     <text x="550" y="190" text-anchor="middle" class="axis-text">Waiting for weather data...</text>
   </svg>
   <div class="status" id="status">Connecting to weather service...</div>
+  <div class="status" id="note"></div>
 </div>
 
 <div class="footer">
-  Data: Open-Meteo · Historical and forecast values are model-derived · Refreshes hourly
+  Data: Bureau of Meteorology (observations and forecasts) · Open-Meteo fills values not available from BOM · Refreshes hourly
 </div>
 
 <script>
@@ -224,15 +225,16 @@ updateDashboardDateTime();
 setInterval(updateDashboardDateTime, 1000);
 (function() {
   var defaultLocations = [
-    {name:"Melbourne (Olympic Park)",lat:-37.825,lon:144.981}
+    {name:"Melbourne (Olympic Park)",geohash:"r1r0fsn",product:"IDV60901",
+     station:"95936",tz:"Australia/Melbourne",lat:-37.825,lon:144.981}
   ];
 
   var locations = defaultLocations.slice(0);
   try {
-    var saved = localStorage.getItem("mwm_locations");
+    var saved = localStorage.getItem("mwm_locations_bom");
     if (saved) {
       var parsed = JSON.parse(saved);
-      if (parsed && parsed.length) locations = parsed;
+      if (parsed && parsed.length && parsed[0].geohash) locations = parsed;
     }
   } catch(e) {}
 
@@ -242,7 +244,7 @@ setInterval(updateDashboardDateTime, 1000);
   function el(id) { return document.getElementById(id); }
 
   function saveLocations() {
-    try { localStorage.setItem("mwm_locations",JSON.stringify(locations)); }
+    try { localStorage.setItem("mwm_locations_bom",JSON.stringify(locations)); }
     catch(e) {}
   }
 
@@ -313,7 +315,9 @@ function requestData(url,callback) {
               finish(new Error("Invalid weather response: " + e.message));
             }
           } else {
-            finish(new Error("Weather service returned HTTP " + xhr.status));
+            var detail = "";
+            try { detail = JSON.parse(xhr.responseText).error || ""; } catch(e) {}
+            finish(new Error(detail || ("Weather service returned HTTP " + xhr.status)));
           }
         }
       };
@@ -333,50 +337,27 @@ function requestData(url,callback) {
     }
   }
 
-// Address of the Cloudflare Worker that relays Open-Meteo requests.
+// Address of the Cloudflare Worker that fetches the Bureau of Meteorology data.
 var PROXY_BASE = "https://melbourne-weather-monitor.fabpertile.workers.dev";
 
-// Try the Worker proxy first (same origin, so an old iPad's trusted
-// certificate for this site is enough), then fall back to Open-Meteo directly.
-function requestViaProxy(proxyPath,directBase,query,isValid,callback) {
-    var problems = [];
-
-    function tryDirect() {
-      requestData(directBase + "?" + query, function(err,data) {
-        if (!err && isValid(data)) { callback(null,data,"direct"); return; }
-        problems.push("direct: " + (err ? err.message : "unexpected response"));
-        callback(new Error(problems.join("; ")));
-      });
-    }
-
-    requestData(proxyPath + "?" + query, function(err,data) {
-      if (!err && isValid(data)) { callback(null,data,"proxy"); return; }
-      problems.push("proxy: " + (err ? err.message : "unexpected response"));
-      tryDirect();
-    });
-}
-
-var BOM_OBSERVATIONS_URL =
-  "https://www.bom.gov.au/fwo/IDV60901/IDV60901.95936.json";
-
-var BOM_FORECAST_URL =
-  "https://www.bom.gov.au/fwo/IDV10450.xml";
-  function loadWeather() {
+function loadWeather() {
   var loc = locations[selected];
 
-  el("status").innerHTML = "Retrieving weather data... please wait";
+  el("status").innerHTML = "Retrieving BOM weather data... please wait";
 
-  var query = "latitude=" +
-    encodeURIComponent(loc.lat) + "&longitude=" +
-    encodeURIComponent(loc.lon) +
-    "&hourly=temperature_2m,relative_humidity_2m,pressure_msl,uv_index,wind_direction_10m,wind_speed_10m" +
-    "&past_days=7&forecast_days=7&timezone=auto";
+  var query = "geohash=" + encodeURIComponent(loc.geohash);
+  if (loc.product && loc.station) {
+    query += "&product=" + encodeURIComponent(loc.product) +
+      "&station=" + encodeURIComponent(loc.station);
+  }
+  if (loc.tz) query += "&tz=" + encodeURIComponent(loc.tz);
+  if (typeof loc.lat === "number" && typeof loc.lon === "number") {
+    query += "&lat=" + loc.lat + "&lon=" + loc.lon;
+  }
 
-  requestViaProxy(PROXY_BASE + "/api/weather","https://api.open-meteo.com/v1/forecast",query,
-    function(d) { return !!(d && d.hourly && d.hourly.time); },
-    function(err, data, via) {
+  requestData(PROXY_BASE + "/api/bom?" + query, function(err, data) {
 
-    if (err || !data || !data.hourly) {
+    if (err || !data || !data.days || !data.current) {
       el("status").innerHTML =
         "Weather data unavailable (" + (err ? err.message : "no data") +
         "). Tap Refresh to retry.";
@@ -401,98 +382,46 @@ var BOM_FORECAST_URL =
       return;
     }
 
-    el("status").innerHTML =
-      "Updated: " + new Date().toLocaleTimeString("en-AU") +
-      " · " + loc.name + " · Model data · via " + via;
+    var status = "Updated: " + new Date().toLocaleTimeString("en-AU") +
+      " · " + loc.name + " · Source: Bureau of Meteorology";
+    if (data.station) status += " (" + data.station + ")";
+    if (data.warnings && data.warnings.length) {
+      status += " · Notice: " + data.warnings.join("; ");
+    }
+    el("status").innerHTML = status;
+
+    var note = "Hollow dots = Open-Meteo values filling data not available from BOM";
+    if (data.gapFill && data.gapFill.used && data.gapFill.used.length) {
+      note += " (" + data.gapFill.used.join(", ") + ")";
+    }
+    note += ". * = oldest day is partial (BOM keeps 72 hours of observations).";
+    el("note").innerHTML = note;
   });
 }
 
   function displayCurrent(data) {
-    var h = data.hourly;
-    var now = new Date();
-    var best = 0, bestDiff = 999999999;
-    for (var i=0;i<h.time.length;i++) {
-      var t = new Date(h.time[i]).getTime();
-      var diff = Math.abs(t-now.getTime());
-      if (diff < bestDiff) { bestDiff=diff; best=i; }
-    }
+    var c = data.current;
 
-    el("temperature").innerHTML = number(h.temperature_2m[best],1)+"°";
-    el("pressure").innerHTML = number(h.pressure_msl[best],0);
-    el("humidity").innerHTML = number(h.relative_humidity_2m[best],0)+"%";
-    el("uv").innerHTML = number(h.uv_index[best],1);
-    el("wind").innerHTML = number(h.wind_speed_10m[best],0);
-    el("windSpeed").innerHTML = number(h.wind_speed_10m[best],0)+" km/h";
-    el("windDirection").innerHTML = direction(h.wind_direction_10m[best]);
-
-}
-
-function dailyValues(data) {
-    var h=data.hourly, days={}, order=[];
-    for (var i=0;i<h.time.length;i++) {
-      var day=h.time[i].substring(0,10);
-
-      if (!days[day]) {
-        days[day]={
-          temp:[],
-          tempMin:[],
-          pressure:[],
-          humidity:[],
-          uv:[],
-          wind:[]
-        };
-
-        order.push(day);
-      }
-
-      if (h.temperature_2m[i] !== null) {
-        days[day].temp.push(h.temperature_2m[i]);
-        days[day].tempMin.push(h.temperature_2m[i]);
-      }
-
-      if (h.pressure_msl[i] !== null)
-        days[day].pressure.push(h.pressure_msl[i]);
-
-      if (h.relative_humidity_2m[i] !== null)
-        days[day].humidity.push(h.relative_humidity_2m[i]);
-
-      if (h.uv_index[i] !== null)
-        days[day].uv.push(h.uv_index[i]);
-
-      if (h.wind_speed_10m[i] !== null)
-        days[day].wind.push(h.wind_speed_10m[i]);
-    }
-
-    var result=[];
-
-    for (var j=0;j<order.length;j++) {
-      var d=days[order[j]];
-
-      var dailyMin=null;
-
-      if (d.tempMin.length) {
-        dailyMin=d.tempMin[0];
-
-        for (var m=1;m<d.tempMin.length;m++) {
-          if (d.tempMin[m]<dailyMin)
-            dailyMin=d.tempMin[m];
-        }
-      }
-
-      result.push({
-        date:order[j],
-        temp:maximum(d.temp),
-        tempMin:dailyMin,
-        pressure:average(d.pressure),
-        humidity:average(d.humidity),
-        uv:maximum(d.uv),
-        wind:average(d.wind)
-      });
-    }
-
-    return result;
+    el("temperature").innerHTML = number(c.temp,1)+"°";
+    el("pressure").innerHTML = number(c.pressure,0);
+    el("humidity").innerHTML = number(c.humidity,0)+"%";
+    el("uv").innerHTML = number(c.uv,(c.uv !== null && c.uv % 1 === 0) ? 0 : 1);
+    el("wind").innerHTML = number(c.wind,0);
+    el("windSpeed").innerHTML = number(c.wind,0)+" km/h";
+    el("windDirection").innerHTML = c.windDir ? c.windDir : "--";
   }
 
+  function dailyValues(data) {
+    return data.days;
+  }
+
+  function isFilled(day,key) {
+    if (!day.filled) return false;
+    for (var i=0;i<day.filled.length;i++) {
+      if (day.filled[i]===key) return true;
+    }
+    return false;
+  }
 
   function average(a) {
     if (!a.length) return null;
@@ -584,11 +513,7 @@ function drawChart(data) {
     var W=1100,H=390,left=35,right=20,top=28,bottom=48;
     var plotW=W-left-right,plotH=H-top-bottom;
 
-    var today=new Date();
-
-    var todayKey=today.getFullYear()+"-"+
-      ("0"+(today.getMonth()+1)).slice(-2)+"-"+
-      ("0"+today.getDate()).slice(-2);
+    var todayKey=data.today;
 
     var series=[
       {key:"temp",id:"showTemp",color:"#ff625e"},
@@ -631,7 +556,8 @@ function drawChart(data) {
       var date=new Date(days[x].date+"T12:00:00");
 
       var label=("0"+date.getDate()).slice(-2)+
-        "/"+("0"+(date.getMonth()+1)).slice(-2);
+        "/"+("0"+(date.getMonth()+1)).slice(-2)+
+        (days[x].partial?"*":"");
 
       html+='<text x="'+px+'" y="'+(H-22)+
         '" text-anchor="middle" class="axis-text">'+label+'</text>';
@@ -677,7 +603,8 @@ function drawChart(data) {
         var xx=left+(plotW*p/Math.max(1,days.length-1));
         var yy=top+plotH-((value-min)/(max-min))*plotH;
 
-        points.push({x:xx,y:yy,value:value});
+        points.push({x:xx,y:yy,value:value,
+          filled:isFilled(days[p],ser.key)});
         obstacles.push(ptBox(xx,yy));
 
         if (ser.key==="temp" && days[p].tempMin!==null) {
@@ -686,7 +613,8 @@ function drawChart(data) {
           var minY=top+plotH-
             ((minValue-min)/(max-min))*plotH;
 
-          minPoints.push({x:xx,y:minY,value:minValue});
+          minPoints.push({x:xx,y:minY,value:minValue,
+            filled:isFilled(days[p],"tempMin")});
           obstacles.push(ptBox(xx,minY));
         }
       }
@@ -725,8 +653,13 @@ function drawChart(data) {
         for (var n=0;n<minPoints.length;n++) {
           var minPt=minPoints[n];
 
-          html+='<circle cx="'+minPt.x+'" cy="'+minPt.y+
-            '" r="3.2" fill="#70c9f2"/>';
+          if (minPt.filled) {
+            html+='<circle cx="'+minPt.x+'" cy="'+minPt.y+
+              '" r="3.4" fill="none" stroke="#70c9f2" stroke-width="2"/>';
+          } else {
+            html+='<circle cx="'+minPt.x+'" cy="'+minPt.y+
+              '" r="3.2" fill="#70c9f2"/>';
+          }
 
           labels.push({x:minPt.x,y:minPt.y,text:number(minPt.value,1),color:"#70c9f2",dir:1});
         }
@@ -747,8 +680,13 @@ function drawChart(data) {
       for (var z=0;z<points.length;z++) {
         var pt=points[z];
 
-        html+='<circle cx="'+pt.x+'" cy="'+pt.y+
-          '" r="3.2" fill="'+ser.color+'"/>';
+        if (pt.filled) {
+          html+='<circle cx="'+pt.x+'" cy="'+pt.y+
+            '" r="3.4" fill="none" stroke="'+ser.color+'" stroke-width="2"/>';
+        } else {
+          html+='<circle cx="'+pt.x+'" cy="'+pt.y+
+            '" r="3.2" fill="'+ser.color+'"/>';
+        }
 
         labels.push({x:pt.x,y:pt.y,text:number(pt.value,ser.key==="pressure"?0:1),color:ser.color,dir:-1});
       }
@@ -756,21 +694,7 @@ function drawChart(data) {
       // CURRENT TEMPERATURE MARKER
       if (ser.key === "temp" && todayIndex >= 0) {
 
-        var hourly = data.hourly;
-        var currentIndex = 0;
-        var currentDiff = 999999999;
-
-        for (var c = 0; c < hourly.time.length; c++) {
-          var hourTime = new Date(hourly.time[c]).getTime();
-          var diffNow = Math.abs(hourTime - today.getTime());
-
-          if (diffNow < currentDiff) {
-            currentDiff = diffNow;
-            currentIndex = c;
-          }
-        }
-
-        var currentTemp = hourly.temperature_2m[currentIndex];
+        var currentTemp = data.current.temp;
 
         if (currentTemp !== null && !isNaN(currentTemp)) {
 
@@ -803,58 +727,54 @@ function drawChart(data) {
       return;
     }
 
-    var city = prompt("Enter a city name:");
+    var city = prompt("Enter an Australian town or suburb:");
     if (!city || !city.replace(/^\s+|\s+$/g,"")) return;
 
     el("status").innerHTML = "Searching for " + city + "...";
 
-    var query = "name=" +
-      encodeURIComponent(city) + "&count=5&language=en&format=json";
+    requestData(PROXY_BASE + "/api/bom/search?q=" +
+      encodeURIComponent(city.replace(/^\s+|\s+$/g,"")),function(err,data) {
 
-    requestViaProxy(PROXY_BASE + "/api/geocode","https://geocoding-api.open-meteo.com/v1/search",query,
-      function(d) { return !!d && typeof d === "object"; },
-      function(err,data) {
-  if (err) {
-    alert("Geocoding request failed: " + err.message);
-    return;
-  }
+      if (err) {
+        el("status").innerHTML = "Search failed: " + err.message;
+        alert("Search failed: " + err.message);
+        return;
+      }
 
-  if (!data) {
-    alert("No response received from geocoding service.");
-    return;
-  }
-
-  if (!data.results || !data.results.length) {
-    alert("No matching city found in geocoding response.");
-    return;
-  }
+      if (!data || !data.results || !data.results.length) {
+        el("status").innerHTML = "No matching Australian location found.";
+        alert("No matching Australian location found.");
+        return;
+      }
 
       var results = data.results;
       var choices = "";
       for (var i=0;i<results.length;i++) {
         choices += (i+1) + ". " + results[i].name +
-          (results[i].admin1 ? ", " + results[i].admin1 : "") +
-          (results[i].country ? ", " + results[i].country : "") + "\n";
+          (results[i].state ? ", " + results[i].state : "") +
+          (results[i].postcode ? " " + results[i].postcode : "") + "\n";
       }
 
       var answer = prompt("Choose a location number:\n\n" + choices,"1");
       var choice = parseInt(answer,10)-1;
 
-      if (isNaN(choice) || choice < 0 || choice >= results.length) return;
+      if (isNaN(choice) || choice < 0 || choice >= results.length) {
+        loadWeather();
+        return;
+      }
 
       var place = results[choice];
       for (var j=0;j<locations.length;j++) {
-        if (Math.abs(locations[j].lat-place.latitude)<0.01 &&
-            Math.abs(locations[j].lon-place.longitude)<0.01) {
+        if (locations[j].geohash === place.geohash) {
           alert("This location is already saved.");
+          loadWeather();
           return;
         }
       }
 
       locations.push({
-        name: place.name + (place.country ? ", " + place.country : ""),
-        lat: place.latitude,
-        lon: place.longitude
+        name: place.name + (place.state ? ", " + place.state : ""),
+        geohash: place.geohash
       });
 
       saveLocations();
