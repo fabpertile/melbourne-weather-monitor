@@ -194,7 +194,7 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
 </div>
 
 <div class="footer">
-  Data: Bureau of Meteorology (observations and forecasts) · Open-Meteo fills values BOM does not publish · Refreshes hourly
+  Data: Bureau of Meteorology (observations and forecasts) · Open-Meteo fills values not available from BOM · Refreshes hourly
 </div>
 
 <script>
@@ -390,7 +390,7 @@ function loadWeather() {
     }
     el("status").innerHTML = status;
 
-    var note = "Hollow dots = Open-Meteo values filling data BOM does not publish";
+    var note = "Hollow dots = Open-Meteo values filling data not available from BOM";
     if (data.gapFill && data.gapFill.used && data.gapFill.used.length) {
       note += " (" + data.gapFill.used.join(", ") + ")";
     }
