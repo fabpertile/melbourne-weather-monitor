@@ -8,7 +8,8 @@
 //
 // Weather data (c) Commonwealth of Australia, Bureau of Meteorology.
 // Observations: the BOM 72-hour station feed (half-hourly).
-// Forecasts:    the BOM weather API that powers bom.gov.au and the BOM app.
+// Forecasts:    BOM's official précis forecast file (www.bom.gov.au/fwo/IDV10753.xml)
+//               for known locations; BOM's weather API for any other town.
 // Gaps:         BOM publishes no pressure/humidity forecast, no UV history and
 //               only ~3 days of wind forecast. Open-Meteo fills ONLY those
 //               missing values; anything BOM supplies always wins.
@@ -30,6 +31,12 @@ const HISTORY_DAYS = 3;     // whole days of observations to show before today
 const FORECAST_DAYS = 7;    // days of forecast after today
 const FULL_DAY_OBS = 44;    // half-hourly readings needed to call a day complete
 
+// Official BOM forecast files for locations we know. The précis XML lists daily
+// maximum/minimum temperature, chance of rain and a summary for each town.
+const FORECAST_FEEDS = {
+  r1r0fsn: { products: ["IDV10753", "IDV10450"], aac: "VIC_PT042", area: "Melbourne" }
+};
+
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
@@ -48,7 +55,7 @@ function reply(body, status, maxAge) {
 
 // ---------- fetching ----------
 
-async function fromBom(url, label, ttl) {
+async function fromBom(url, label, ttl, asText) {
   let res;
   try {
     res = await fetch(url, {
@@ -62,6 +69,7 @@ async function fromBom(url, label, ttl) {
     throw new Error(label + ": could not connect (" + e.message + ")");
   }
   if (!res.ok) throw new Error(label + ": HTTP " + res.status);
+  if (asText) return await res.text();
   try {
     return await res.json();
   } catch (e) {
@@ -208,6 +216,80 @@ function readThreeHourly(raw, local) {
   return out;
 }
 
+// ---------- official forecast file (BOM precis XML) ----------
+
+function xmlAttr(attrs, name) {
+  const m = new RegExp("(?:^|\\s)" + name + '="([^"]*)"').exec(attrs);
+  return m ? m[1] : null;
+}
+
+function readPrecisXml(xml, feed) {
+  // 1. find the right town: prefer the exact area code, else the same name
+  const areas = [];
+  const areaRe = /<area\b([^>]*)>([\s\S]*?)<\/area>/g;
+  let m, byCode = null, byName = null;
+  while ((m = areaRe.exec(xml))) {
+    const type = xmlAttr(m[1], "type");
+    const code = xmlAttr(m[1], "aac");
+    const name = xmlAttr(m[1], "description");
+    areas.push(name || code || "?");
+    if (type && type !== "location") continue;
+    if (code === feed.aac) byCode = m[2];
+    else if (!byName && name && name.toLowerCase() === feed.area.toLowerCase()) byName = m[2];
+  }
+  const body = byCode || byName;
+  if (!body) {
+    throw new Error("area " + feed.area + " (" + feed.aac + ") not found (areas seen: " +
+      areas.slice(0, 8).join(", ") + ")");
+  }
+
+  // 2. read each daily period
+  const days = [];
+  const periodRe = /<forecast-period\b([^>]*)>([\s\S]*?)<\/forecast-period>/g;
+  while ((m = periodRe.exec(body))) {
+    const start = xmlAttr(m[1], "start-time-local") || "";
+    if (!/^\d{4}-\d{2}-\d{2}/.test(start)) continue;
+    const vals = {};
+    const itemRe = /<(element|text)\b([^>]*)>([\s\S]*?)<\/\1>/g;
+    let it;
+    while ((it = itemRe.exec(m[2]))) {
+      const type = xmlAttr(it[2], "type");
+      if (type) vals[type] = it[3].trim();
+    }
+    const chance = vals.probability_of_precipitation;
+    days.push({
+      date: start.slice(0, 10),
+      tempMax: num(vals.air_temperature_maximum),
+      tempMin: num(vals.air_temperature_minimum),
+      uv: null,
+      rainChance: chance ? num(String(chance).replace("%", "")) : null
+    });
+  }
+  if (!days.length) throw new Error("no daily periods found for " + feed.area);
+  if (!days.some((d) => d.tempMax !== null)) {
+    throw new Error("no maximum temperatures found for " + feed.area);
+  }
+
+  const issue = /<issue-time-local[^>]*>([^<]+)</.exec(xml);
+  return { days: days, issued: issue ? issue[1] : null, warning: null };
+}
+
+async function fetchPrecis(feed) {
+  const problems = [];
+  for (const product of feed.products) {
+    try {
+      const xml = await fromBom(BOM_FWO + "/" + product + ".xml",
+        "forecast " + product, FORECAST_TTL, true);
+      const parsed = readPrecisXml(xml, feed);
+      parsed.product = product;
+      return parsed;
+    } catch (e) {
+      problems.push(e.message.indexOf("forecast ") === 0 ? e.message : "forecast " + product + ": " + e.message);
+    }
+  }
+  throw new Error(problems.join("; "));
+}
+
 // ---------- gap filler (Open-Meteo) ----------
 
 function readOpenMeteo(raw) {
@@ -263,12 +345,16 @@ async function buildWeather(params) {
   }
   const local = localiser(tz);
 
-  const jobs = {
-    daily: fromBom(BOM_API + "/locations/" + geohash + "/forecasts/daily",
-                   "forecast", FORECAST_TTL),
-    hourly: fromBom(BOM_API + "/locations/" + geohash.slice(0, -1) + "/forecasts/3-hourly",
-                    "3-hourly forecast", FORECAST_TTL)
-  };
+  const feed = FORECAST_FEEDS[geohash];
+  const jobs = {};
+  if (feed) {
+    jobs.xml = fetchPrecis(feed);
+  } else {
+    jobs.daily = fromBom(BOM_API + "/locations/" + geohash + "/forecasts/daily",
+                         "forecast", FORECAST_TTL);
+    jobs.hourly = fromBom(BOM_API + "/locations/" + geohash.slice(0, -1) + "/forecasts/3-hourly",
+                          "3-hourly forecast", FORECAST_TTL);
+  }
   if (params.product && params.station) {
     jobs.obs = fromBom(BOM_FWO + "/" + params.product + "/" + params.product + "." +
                        params.station + ".json", "observations", OBS_TTL);
@@ -294,13 +380,17 @@ async function buildWeather(params) {
     else warnings.push(settled[i].reason.message);
   });
 
-  let obs = null, daily = null, hourly = [], meteo = null;
+  let obs = null, daily = null, hourly = [], meteo = null, forecastSource = null;
   if (got.obs) {
     try { obs = readObservations(got.obs); } catch (e) { warnings.push(e.message); }
   }
-  if (got.daily) {
+  if (got.xml) {
+    daily = got.xml;
+    forecastSource = "BOM forecast file " + got.xml.product;
+  } else if (got.daily) {
     try {
       daily = readDaily(got.daily, local);
+      forecastSource = "BOM weather API";
       if (daily.warning) warnings.push(daily.warning);
     } catch (e) { warnings.push(e.message); }
   }
@@ -429,6 +519,7 @@ async function buildWeather(params) {
   const debug = !params.debug ? undefined : {
     asked: Object.keys(jobs),
     answered: Object.keys(got),
+    bomForecastFile: got.xml ? { product: got.xml.product, issued: got.xml.issued, firstTwo: got.xml.days.slice(0, 2) } : null,
     bomDaily: got.daily ? { topLevelKeys: Object.keys(got.daily), firstTwo: (got.daily.data || []).slice(0, 2) } : null,
     bomThreeHourly: got.hourly ? { topLevelKeys: Object.keys(got.hourly), first: (got.hourly.data || []).slice(0, 1) } : null,
     bomObservations: got.obs && got.obs.observations ? { headerKeys: Object.keys((got.obs.observations.header || [{}])[0] || {}), rows: (got.obs.observations.data || []).length, newestRow: (got.obs.observations.data || [])[0] || null } : null,
@@ -440,6 +531,7 @@ async function buildWeather(params) {
     timezone: tz,
     place: place ? { name: place.name, state: place.state } : null,
     station: obs ? obs.station : null,
+    forecastSource: forecastSource,
     today: today,
     current: current,
     days: days,
