@@ -182,7 +182,11 @@ function readDaily(raw, local) {
     });
   });
   if (!out.length) throw new Error("forecast: BOM daily dates were unreadable");
-  return { days: out, issued: (raw.metadata && raw.metadata.issue_time) || null };
+  if (!out.some((d) => d.tempMax !== null)) {
+    const keys = Object.keys(items[0] || {}).join(",");
+    out.warning = "forecast: BOM reply had no maximum temperatures (fields seen: " + keys + ")";
+  }
+  return { days: out, warning: out.warning || null, issued: (raw.metadata && raw.metadata.issue_time) || null };
 }
 
 function readThreeHourly(raw, local) {
@@ -295,7 +299,10 @@ async function buildWeather(params) {
     try { obs = readObservations(got.obs); } catch (e) { warnings.push(e.message); }
   }
   if (got.daily) {
-    try { daily = readDaily(got.daily, local); } catch (e) { warnings.push(e.message); }
+    try {
+      daily = readDaily(got.daily, local);
+      if (daily.warning) warnings.push(daily.warning);
+    } catch (e) { warnings.push(e.message); }
   }
   if (got.hourly) {
     try { hourly = readThreeHourly(got.hourly, local); } catch (e) { warnings.push(e.message); }
@@ -419,6 +426,15 @@ async function buildWeather(params) {
     if (todayRow && todayRow.filled.indexOf("uv") >= 0) current.filled.push("uv");
   }
 
+  const debug = !params.debug ? undefined : {
+    asked: Object.keys(jobs),
+    answered: Object.keys(got),
+    bomDaily: got.daily ? { topLevelKeys: Object.keys(got.daily), firstTwo: (got.daily.data || []).slice(0, 2) } : null,
+    bomThreeHourly: got.hourly ? { topLevelKeys: Object.keys(got.hourly), first: (got.hourly.data || []).slice(0, 1) } : null,
+    bomObservations: got.obs && got.obs.observations ? { headerKeys: Object.keys((got.obs.observations.header || [{}])[0] || {}), rows: (got.obs.observations.data || []).length, newestRow: (got.obs.observations.data || [])[0] || null } : null,
+    openMeteo: got.meteo && got.meteo.hourly ? { hours: (got.meteo.hourly.time || []).length, first: (got.meteo.hourly.time || [])[0] } : null
+  };
+
   return {
     source: "Bureau of Meteorology",
     timezone: tz,
@@ -432,7 +448,8 @@ async function buildWeather(params) {
       forecast: daily ? daily.issued : null
     },
     gapFill: { source: "Open-Meteo", used: Object.keys(filledFields) },
-    warnings: warnings
+    warnings: warnings,
+    debug: debug
   };
 }
 
@@ -466,6 +483,7 @@ export default {
       const tz = q.get("tz") || "";
       const lat = q.get("lat") === null ? null : num(q.get("lat"));
       const lon = q.get("lon") === null ? null : num(q.get("lon"));
+      const debug = q.get("debug") === "1";
 
       if (!/^[0-9b-hjkmnp-z]{6,9}$/.test(geohash)) {
         return reply({ error: "geohash parameter missing or invalid" }, 400);
@@ -483,7 +501,7 @@ export default {
       }
 
       try {
-        return reply(await buildWeather({ geohash, product, station, tz, lat, lon }), 200, 300);
+        return reply(await buildWeather({ geohash, product, station, tz, lat, lon, debug }), 200, 300);
       } catch (e) {
         return reply({ error: e.message, warnings: e.warnings || [] }, 502);
       }
