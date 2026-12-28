@@ -184,6 +184,7 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
     <label><input type="checkbox" id="showHumidity" checked> <span class="humidity">Humidity</span></label>
     <label><input type="checkbox" id="showUV" checked> <span class="uv">UV</span></label>
     <label><input type="checkbox" id="showWind" checked> <span class="wind">Wind</span></label>
+    <label><input type="checkbox" id="showMoon" checked> <span style="color:#f4f5f7">Moon</span></label>
   </div>
 
   <svg id="chart" viewBox="0 0 1100 390" preserveAspectRatio="none">
@@ -394,6 +395,7 @@ function loadWeather() {
     if (data.gapFill && data.gapFill.used && data.gapFill.used.length) {
       note += " (" + data.gapFill.used.join(", ") + ")";
     }
+    note += ". White line = estimated lunar illumination (full moon at top, new moon at bottom).";
     note += ". * = oldest day is partial (BOM keeps 72 hours of observations).";
     el("note").innerHTML = note;
   });
@@ -504,6 +506,17 @@ function loadWeather() {
         '" font-size="10">'+lab.text+'</text>';
     }
     return out;
+  }
+
+function moonIllumination(dateString) {
+    // Approximate lunar illumination from the known new moon epoch.
+    // This is an astronomical calculation; it requires no external API.
+    var date = new Date(dateString + "T12:00:00");
+    var epoch = Date.UTC(2000,0,6,18,14,0);
+    var synodicMonth = 29.530588853 * 24 * 60 * 60 * 1000;
+    var phase = ((date.getTime() - epoch) / synodicMonth) % 1;
+    if (phase < 0) phase += 1;
+    return (1 - Math.cos(2 * Math.PI * phase)) / 2;
   }
 
 function drawChart(data) {
@@ -712,6 +725,26 @@ function drawChart(data) {
           html += '<circle cx="' + currentX + '" cy="' + currentY +
             '" r="2.5" fill="#ffffff"/>';
         }
+      }
+    }
+
+    // Moon illumination overlay: new moon at the bottom, full moon at the top.
+    if (el("showMoon").checked && days.length) {
+      var moonPath = "";
+      for (var moonIndex=0; moonIndex<days.length; moonIndex++) {
+        var illumination = moonIllumination(days[moonIndex].date);
+        var moonX = left + (plotW * moonIndex / Math.max(1, days.length-1));
+        var moonY = top + plotH - illumination * plotH;
+        moonPath += (moonIndex===0 ? "M" : "L") + moonX + "," + moonY + " ";
+      }
+      html += '<path d="' + moonPath +
+        '" fill="none" stroke="#f4f5f7" stroke-width="3" stroke-linejoin="round"/>';
+      for (var moonDot=0; moonDot<days.length; moonDot++) {
+        var dotIllumination = moonIllumination(days[moonDot].date);
+        var dotX = left + (plotW * moonDot / Math.max(1, days.length-1));
+        var dotY = top + plotH - dotIllumination * plotH;
+        html += '<circle cx="' + dotX + '" cy="' + dotY +
+          '" r="2.7" fill="#f4f5f7"/>';
       }
     }
 
