@@ -318,6 +318,74 @@ function readOpenMeteo(raw) {
 
 function pad2(n) { return (n < 10 ? "0" : "") + n; }
 
+
+// ---------- clearly labelled tide estimate (not a full harmonic prediction) ----------
+// BOM's public endpoint supplies the next high and low only. We anchor those two
+// events, then extend the curve using the average lunar half-cycle (about 6h 12m).
+// Heights are held at the next high/low values; this is illustrative, not navigational.
+function makeEstimatedTide(raw) {
+  const result = raw && raw.results;
+  const high = result && result.next_high;
+  const low = result && result.next_low;
+  if (!high || !low || !high.time || !low.time ||
+      num(high.height) === null || num(low.height) === null) return null;
+
+  const highEvent = { at: Number(high.time) * 1000, type: "high", height: num(high.height) };
+  const lowEvent = { at: Number(low.time) * 1000, type: "low", height: num(low.height) };
+  if (!isFinite(highEvent.at) || !isFinite(lowEvent.at) ||
+      Math.abs(highEvent.at - lowEvent.at) < 3 * 3600000 ||
+      Math.abs(highEvent.at - lowEvent.at) > 9 * 3600000) return null;
+
+  const halfCycle = 6.2103 * 3600000;
+  let events = [highEvent, lowEvent].sort((a, b) => a.at - b.at);
+  const start = Date.now() - 3 * 86400000;
+  const end = Date.now() + 7 * 86400000;
+
+while (events[0].at > start) {
+  const first = events[0];
+  const previousType = first.type === "high" ? "low" : "high";
+
+  events.unshift({
+    at: first.at - halfCycle,
+    type: previousType,
+    height: previousType === "high" ? highEvent.height : lowEvent.height
+  });
+}
+
+while (events[events.length - 1].at < end + halfCycle) {
+  const last = events[events.length - 1];
+  const nextType = last.type === "high" ? "low" : "high";
+
+  events.push({
+    at: last.at + halfCycle,
+    type: nextType,
+    height: nextType === "high" ? highEvent.height : lowEvent.height
+  });
+}
+
+  const points = [];
+  for (let at = start; at <= end; at += 30 * 60000) {
+    let i = 0;
+    while (i < events.length - 2 && events[i + 1].at < at) i++;
+    const a = events[i];
+    const b = events[i + 1];
+    const fraction = Math.max(0, Math.min(1, (at - a.at) / (b.at - a.at)));
+    const blend = (1 - Math.cos(Math.PI * fraction)) / 2;
+    points.push({
+      at: at,
+      height: a.height + (b.height - a.height) * blend
+    });
+  }
+
+  return {
+    source: "BOM next high/low tide, extrapolated",
+    estimated: true,
+    nextHigh: highEvent,
+    nextLow: lowEvent,
+    points: points
+  };
+}
+
 // ---------- put it all together ----------
 
 async function buildWeather(params) {
@@ -347,6 +415,7 @@ async function buildWeather(params) {
 
   const feed = FORECAST_FEEDS[geohash];
   const jobs = {};
+  jobs.tides = fromBom("https://www.bom.gov.au/australia/tides/scripts/getNextTides.php?aac=VIC_TP020&offset=false&tz=Australia%2FMelbourne", "tide estimate", FORECAST_TTL);
   if (feed) {
     jobs.xml = fetchPrecis(feed);
   } else {
@@ -526,6 +595,9 @@ async function buildWeather(params) {
     openMeteo: got.meteo && got.meteo.hourly ? { hours: (got.meteo.hourly.time || []).length, first: (got.meteo.hourly.time || [])[0] } : null
   };
 
+  const tide = got.tides ? makeEstimatedTide(got.tides) : null;
+  if (!tide) warnings.push("tide estimate: BOM next high/low data unavailable");
+
   return {
     source: "Bureau of Meteorology",
     timezone: tz,
@@ -535,6 +607,7 @@ async function buildWeather(params) {
     today: today,
     current: current,
     days: days,
+    tide: tide,
     issued: {
       observations: obs ? obs.issued : null,
       forecast: daily ? daily.issued : null
