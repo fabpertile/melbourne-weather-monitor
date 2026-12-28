@@ -341,25 +341,27 @@ function makeEstimatedTide(raw) {
   const start = Date.now() - 3 * 86400000;
   const end = Date.now() + 7 * 86400000;
 
-  while (events[0].at > start) {
-    const first = events[0];
-    const previousType = first.type === "high" ? "low" : "high";
-    events.unshift({
-      at: first.at - halfCycle,
-      type: previousType,
-      height: previousType === "high" ? highEvent.height : lowEvent.height
-    });
-  }
+while (events[0].at > start) {
+  const first = events[0];
+  const previousType = first.type === "high" ? "low" : "high";
 
-  while (events[events.length - 1].at < end + halfCycle) {
-    const last = events[events.length - 1];
-    const type = last.type === "high" ? "low" : "high";
-    events.push({
-      at: last.at + halfCycle,
-      type: type,
-      height: type === "high" ? highEvent.height : lowEvent.height
-    });
-  }
+  events.unshift({
+    at: first.at - halfCycle,
+    type: previousType,
+    height: previousType === "high" ? highEvent.height : lowEvent.height
+  });
+}
+
+while (events[events.length - 1].at < end + halfCycle) {
+  const last = events[events.length - 1];
+  const nextType = last.type === "high" ? "low" : "high";
+
+  events.push({
+    at: last.at + halfCycle,
+    type: nextType,
+    height: nextType === "high" ? highEvent.height : lowEvent.height
+  });
+}
 
   const points = [];
   for (let at = start; at <= end; at += 30 * 60000) {
