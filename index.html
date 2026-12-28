@@ -185,6 +185,7 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
     <label><input type="checkbox" id="showUV" checked> <span class="uv">UV</span></label>
     <label><input type="checkbox" id="showWind" checked> <span class="wind">Wind</span></label>
     <label><input type="checkbox" id="showMoon" checked> <span style="color:#f4f5f7">Moon</span></label>
+    <label><input type="checkbox" id="showTide" checked> <span style="color:#315f9e">Tide (estimated)</span></label>
   </div>
 
   <svg id="chart" viewBox="0 0 1100 390" preserveAspectRatio="none">
@@ -396,6 +397,7 @@ function loadWeather() {
       note += " (" + data.gapFill.used.join(", ") + ")";
     }
     note += ". White line = estimated lunar illumination (full moon at top, new moon at bottom).";
+    note += " Dark blue line = estimated Williamstown tide, extrapolated from BOM next high/low (not for navigation).";
     note += ". * = oldest day is partial (BOM keeps 72 hours of observations).";
     el("note").innerHTML = note;
   });
@@ -728,6 +730,35 @@ function drawChart(data) {
       }
     }
 
+    // Estimated tide overlay. Heights are normalised independently from weather data.
+    // The curve is extrapolated from BOM's next high/low pair and is not an official 7-day table.
+    if (el("showTide").checked && data.tide && data.tide.points && days.length > 1) {
+      var tideStart = new Date(days[0].date + "T12:00:00").getTime();
+      var tideEnd = new Date(days[days.length-1].date + "T12:00:00").getTime();
+      var tideMin = data.tide.points[0].height;
+      var tideMax = tideMin;
+      for (var tideScan=0; tideScan<data.tide.points.length; tideScan++) {
+        var tideValue = data.tide.points[tideScan].height;
+        if (tideValue < tideMin) tideMin = tideValue;
+        if (tideValue > tideMax) tideMax = tideValue;
+      }
+      if (tideMax === tideMin) { tideMax += 1; tideMin -= 1; }
+      var tidePath = "";
+      var tideStarted = false;
+      for (var tideIndex=0; tideIndex<data.tide.points.length; tideIndex++) {
+        var tidePoint = data.tide.points[tideIndex];
+        if (tidePoint.at < tideStart || tidePoint.at > tideEnd) continue;
+        var tideX = left + plotW * (tidePoint.at - tideStart) / (tideEnd - tideStart);
+        var tideY = top + plotH - ((tidePoint.height - tideMin) / (tideMax - tideMin)) * plotH;
+        tidePath += (tideStarted ? "L" : "M") + tideX + "," + tideY + " ";
+        tideStarted = true;
+      }
+      if (tideStarted) {
+        html += '<path d="' + tidePath +
+          '" fill="none" stroke="#315f9e" stroke-width="3" stroke-linejoin="round"/>';
+      }
+    }
+
     // Moon illumination overlay: new moon at the bottom, full moon at the top.
     if (el("showMoon").checked && days.length) {
       var moonPath = "";
@@ -839,7 +870,7 @@ function drawChart(data) {
   el("refresh").onclick=loadWeather;
 el("addLocation").onclick=addLocation;
 el("removeLocation").onclick=removeLocation;
-  var toggles=["showTemp","showPressure","showHumidity","showUV","showWind"];
+  var toggles=["showTemp","showPressure","showHumidity","showUV","showWind","showMoon","showTide"];
   for (var t=0;t<toggles.length;t++) {
     el(toggles[t]).onchange=function() {
       if (currentData) drawChart(currentData);
