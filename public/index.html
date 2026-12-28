@@ -242,6 +242,9 @@ setInterval(updateDashboardDateTime, 1000);
 
   var currentData = null;
   var selected = 0;
+  var chartZoom = 1;
+  var chartCenter = 0.5;
+  var chartTouch = null;
 
   function el(id) { return document.getElementById(id); }
 
@@ -527,6 +530,13 @@ function drawChart(data) {
 
     var W=1100,H=390,left=35,right=20,top=28,bottom=48;
     var plotW=W-left-right,plotH=H-top-bottom;
+    var fullStart = new Date(days[0].date + "T00:00:00").getTime();
+    var fullEnd = new Date(days[days.length-1].date + "T00:00:00").getTime() + 86400000;
+    var fullSpan = Math.max(1,fullEnd-fullStart);
+    var visibleSpan = fullSpan/chartZoom;
+    var visibleStart = fullStart + (fullSpan-visibleSpan)*chartCenter;
+    var visibleEnd = visibleStart + visibleSpan;
+    function chartX(time) { return left + plotW*(time-visibleStart)/visibleSpan; }
 
     var todayKey=data.today;
 
@@ -556,7 +566,8 @@ function drawChart(data) {
     }
 
     if (todayIndex>=0) {
-      var tx=left+(plotW*todayIndex/Math.max(1,days.length-1));
+      var todayAt = new Date(days[todayIndex].date + "T12:00:00").getTime();
+      var tx=chartX(todayAt);
 
       html+='<line x1="'+tx+'" y1="'+top+
         '" x2="'+tx+'" y2="'+(top+plotH)+
@@ -567,7 +578,9 @@ function drawChart(data) {
     }
 
     for (var x=0;x<days.length;x++) {
-      var px=left+(plotW*x/Math.max(1,days.length-1));
+      var dateAt=new Date(days[x].date+"T12:00:00").getTime();
+      var px=chartX(dateAt);
+      if (px < left-1 || px > W-right+1) continue;
       var date=new Date(days[x].date+"T12:00:00");
 
       var label=("0"+date.getDate()).slice(-2)+
@@ -615,7 +628,9 @@ function drawChart(data) {
 
         if (value===null) continue;
 
-        var xx=left+(plotW*p/Math.max(1,days.length-1));
+        var pointAt=new Date(days[p].date+"T12:00:00").getTime();
+        var xx=chartX(pointAt);
+        if (xx < left-30 || xx > W-right+30) continue;
         var yy=top+plotH-((value-min)/(max-min))*plotH;
 
         points.push({x:xx,y:yy,value:value,
@@ -713,8 +728,8 @@ function drawChart(data) {
 
         if (currentTemp !== null && !isNaN(currentTemp)) {
 
-          var currentX = left +
-            (plotW * todayIndex / Math.max(1, days.length - 1));
+          var currentAt = new Date(days[todayIndex].date+"T12:00:00").getTime();
+          var currentX = chartX(currentAt);
 
           var currentY = top + plotH -
             ((currentTemp - min) / (max - min)) * plotH;
@@ -733,8 +748,8 @@ function drawChart(data) {
     // Estimated tide overlay. Heights are normalised independently from weather data.
     // The curve is extrapolated from BOM's next high/low pair and is not an official 7-day table.
     if (el("showTide").checked && data.tide && data.tide.points && days.length > 1) {
-      var tideStart = new Date(days[0].date + "T12:00:00").getTime();
-      var tideEnd = new Date(days[days.length-1].date + "T12:00:00").getTime();
+      var tideStart = visibleStart;
+      var tideEnd = visibleEnd;
       var tideMin = data.tide.points[0].height;
       var tideMax = tideMin;
       for (var tideScan=0; tideScan<data.tide.points.length; tideScan++) {
@@ -764,7 +779,9 @@ function drawChart(data) {
       var moonPath = "";
       for (var moonIndex=0; moonIndex<days.length; moonIndex++) {
         var illumination = moonIllumination(days[moonIndex].date);
-        var moonX = left + (plotW * moonIndex / Math.max(1, days.length-1));
+        var moonAt = new Date(days[moonIndex].date+"T12:00:00").getTime();
+        var moonX = chartX(moonAt);
+        if (moonX < left-1 || moonX > W-right+1) continue;
         var moonY = top + plotH - illumination * plotH;
         moonPath += (moonIndex===0 ? "M" : "L") + moonX + "," + moonY + " ";
       }
@@ -772,13 +789,33 @@ function drawChart(data) {
         '" fill="none" stroke="#f4f5f7" stroke-width="3" stroke-linejoin="round"/>';
       for (var moonDot=0; moonDot<days.length; moonDot++) {
         var dotIllumination = moonIllumination(days[moonDot].date);
-        var dotX = left + (plotW * moonDot / Math.max(1, days.length-1));
+        var dotAt = new Date(days[moonDot].date+"T12:00:00").getTime();
+        var dotX = chartX(dotAt);
+        if (dotX < left-1 || dotX > W-right+1) continue;
         var dotY = top + plotH - dotIllumination * plotH;
         html += '<circle cx="' + dotX + '" cy="' + dotY +
           '" r="2.7" fill="#f4f5f7"/>';
       }
     }
 
+    // Three-hour time divisions appear only when the timeline is magnified.
+    if (chartZoom > 1.35) {
+      var tickStep = 3*60*60*1000;
+      var tickAt = Math.ceil(visibleStart/tickStep)*tickStep;
+      for (;tickAt<visibleEnd;tickAt+=tickStep) {
+        var tickDate = new Date(tickAt);
+        var tickHour = tickDate.getHours();
+        var midday = tickHour===12;
+        var tickX = chartX(tickAt);
+        if (tickX<left || tickX>W-right) continue;
+        html += '<line x1="'+tickX+'" y1="'+(H-bottom+3)+
+          '" x2="'+tickX+'" y2="'+(H-bottom+(midday?13:7))+ 
+          '" stroke="'+(midday?'#c7cbd1':'#747d89')+ 
+          '" stroke-width="'+(midday?2:1)+'"/>';
+        if (midday) html += '<text x="'+tickX+'" y="'+(H-4)+
+          '" text-anchor="middle" class="axis-text">12:00</text>';
+      }
+    }
     html += placeLabels(labels,obstacles,12,top+plotH+10);
 
     svg.innerHTML = html;
@@ -862,6 +899,42 @@ function drawChart(data) {
     populateLocations();
     loadWeather();
   }
+
+  // Pinch with two fingers to zoom horizontally; two-finger movement pans.
+  var chartElement = el("chart");
+  chartElement.addEventListener("touchstart",function(event) {
+    if (event.touches.length===2) {
+      event.preventDefault();
+      var dx=event.touches[0].pageX-event.touches[1].pageX;
+      var dy=event.touches[0].pageY-event.touches[1].pageY;
+      chartTouch={distance:Math.sqrt(dx*dx+dy*dy),zoom:chartZoom,center:chartCenter,
+        midpoint:(event.touches[0].pageX+event.touches[1].pageX)/2};
+    }
+  },false);
+  chartElement.addEventListener("touchmove",function(event) {
+    if (!chartTouch || event.touches.length!==2) return;
+    event.preventDefault();
+    var dx=event.touches[0].pageX-event.touches[1].pageX;
+    var dy=event.touches[0].pageY-event.touches[1].pageY;
+    var distance=Math.sqrt(dx*dx+dy*dy);
+    var rect=chartElement.getBoundingClientRect();
+    var midpoint=(event.touches[0].pageX+event.touches[1].pageX)/2;
+    var anchor=Math.max(0,Math.min(1,(midpoint-rect.left-window.pageXOffset)/rect.width));
+    var oldZoom=chartZoom;
+    var nextZoom=Math.max(1,Math.min(8,chartTouch.zoom*distance/Math.max(1,chartTouch.distance)));
+    var oldSpan=1/chartTouch.zoom;
+    var oldStart=(1-oldSpan)*chartTouch.center;
+    var anchorTime=oldStart+anchor*oldSpan;
+    var newSpan=1/nextZoom;
+    var newStart=anchorTime-anchor*newSpan;
+    chartZoom=nextZoom;
+    chartCenter=Math.max(0,Math.min(1,(newStart/(1-newSpan||1))));
+    if (chartZoom===1) chartCenter=0.5;
+    if (currentData) drawChart(currentData);
+  },false);
+  function endChartTouch() { chartTouch=null; }
+  chartElement.addEventListener("touchend",endChartTouch,false);
+  chartElement.addEventListener("touchcancel",endChartTouch,false);
 
   el("location").onchange=function() {
     selected=parseInt(this.value,10)||0;
