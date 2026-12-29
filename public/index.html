@@ -89,7 +89,8 @@ button { cursor:pointer; }
 .legend label { font-size:11px; color:#c4c8ce; white-space:nowrap; }
 .legend input { vertical-align:middle; margin-right:4px; }
 svg { display:block; width:100%; height:auto; overflow:visible; }
-#chart { -webkit-user-select:none; -webkit-touch-callout:none; }
+#chartViewport { width:100%; -webkit-user-select:none; -webkit-touch-callout:none; }
+#chart { -webkit-user-select:none; -webkit-touch-callout:none; pointer-events:none; }
 .gridline { stroke:#3a3f47; stroke-width:1; }
 .axis-text { fill:#9ba2ad; font-size:10px; }
 .today-line { stroke:#c7cbd1; stroke-width:1.2; stroke-dasharray:4 4; opacity:.65; }
@@ -189,9 +190,11 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
     <label><input type="checkbox" id="showTide" checked> <span style="color:#315f9e">Tide (estimated)</span></label>
   </div>
 
-  <svg id="chart" viewBox="0 0 1100 390" preserveAspectRatio="none">
-    <text x="550" y="190" text-anchor="middle" class="axis-text">Waiting for weather data...</text>
-  </svg>
+  <div id="chartViewport">
+    <svg id="chart" viewBox="0 0 1100 390" preserveAspectRatio="none">
+      <text x="550" y="190" text-anchor="middle" class="axis-text">Waiting for weather data...</text>
+    </svg>
+  </div>
   <div class="status" id="status">Connecting to weather service...</div>
   <div class="status" id="note"></div>
 </div>
@@ -922,10 +925,12 @@ function drawChart(data) {
   }
 
   // iPad Safari: standard two-finger pinch zooms the timeline; midpoint movement pans.
-  var chartElement = el("chart");
+  // Listen on a stable wrapper, not the SVG whose contents are redrawn during a gesture.
+  // This prevents iOS Safari from losing the active touch when SVG nodes are replaced.
+  var chartElement = el("chartViewport");
   function clampChart(value,min,max) { return Math.max(min,Math.min(max,value)); }
-  function chartTouchFraction(pageX,rect) {
-    var svgX = (pageX-rect.left-window.pageXOffset)/rect.width*1100;
+  function chartTouchFraction(clientX,rect) {
+    var svgX = (clientX-rect.left)/rect.width*1100;
     return clampChart((svgX-35)/1045,0,1);
   }
   function scheduleChartDraw() {
@@ -939,9 +944,9 @@ function drawChart(data) {
     if (!currentData || event.touches.length!==2) return;
     event.preventDefault();
     var rect=chartElement.getBoundingClientRect();
-    var midpoint=(event.touches[0].pageX+event.touches[1].pageX)/2;
+    var midpoint=(event.touches[0].clientX+event.touches[1].clientX)/2;
     var fraction=chartTouchFraction(midpoint,rect);
-    var dx=event.touches[0].pageX-event.touches[1].pageX;
+    var dx=event.touches[0].clientX-event.touches[1].clientX;
     var dy=event.touches[0].pageY-event.touches[1].pageY;
     var visibleSpan=chartFullSpan/chartZoom;
     var visibleStart=chartFullStart+(chartFullSpan-visibleSpan)*chartCenter;
@@ -952,9 +957,9 @@ function drawChart(data) {
     if (!chartTouch || event.touches.length!==2) return;
     event.preventDefault();
     var rect=chartElement.getBoundingClientRect();
-    var midpoint=(event.touches[0].pageX+event.touches[1].pageX)/2;
+    var midpoint=(event.touches[0].clientX+event.touches[1].clientX)/2;
     var fraction=chartTouchFraction(midpoint,rect);
-    var dx=event.touches[0].pageX-event.touches[1].pageX;
+    var dx=event.touches[0].clientX-event.touches[1].clientX;
     var dy=event.touches[0].pageY-event.touches[1].pageY;
     var distance=Math.sqrt(dx*dx+dy*dy);
     var pinchRatio=distance/chartTouch.distance;
