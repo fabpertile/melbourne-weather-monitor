@@ -902,15 +902,40 @@ function drawChart(data) {
     loadWeather();
   }
 
-  // Firefox and Chrome translate a macOS trackpad pinch into Ctrl+wheel.
-  // Listen at window capture phase and explicitly opt out of passive handling,
-  // otherwise Firefox may perform its own page zoom before the chart can react.
-  // Only take over gestures whose pointer is inside the chart.
+  // Temporary diagnostics are enabled only with ?debugZoom=1.
   var chartElement = el("chart");
+  var zoomDebug = /(?:\\?|&)debugZoom=1(?:&|$)/.test(window.location.search);
+  var zoomDebugCount = 0;
+  var zoomDebugPanel = null;
+  if (zoomDebug) {
+    zoomDebugPanel = document.createElement("pre");
+    zoomDebugPanel.style.cssText = "position:fixed;z-index:99999;left:8px;right:8px;bottom:8px;margin:0;padding:10px;background:#101820;color:#b9f6ca;border:1px solid #8bd66c;border-radius:5px;font:12px/1.45 monospace;white-space:pre-wrap;pointer-events:none";
+    zoomDebugPanel.textContent = "ZOOM DIAGNOSTICS READY — pinch over the chart";
+    document.body.appendChild(zoomDebugPanel);
+  }
+  function showZoomDebug(event, rect, inChart) {
+    if (!zoomDebugPanel) return;
+    zoomDebugCount++;
+    zoomDebugPanel.textContent =
+      "ZOOM DIAGNOSTICS (temporary)\n" +
+      "wheel events: " + zoomDebugCount + "\n" +
+      "ctrlKey: " + event.ctrlKey + " | metaKey: " + event.metaKey + "\n" +
+      "cancelable: " + event.cancelable + " | defaultPrevented: " + event.defaultPrevented + "\n" +
+      "deltaX: " + event.deltaX.toFixed(2) + " | deltaY: " + event.deltaY.toFixed(2) + "\n" +
+      "pointer inside chart: " + inChart + "\n" +
+      "pointer: " + event.clientX + ", " + event.clientY + "\n" +
+      "chart bounds: " + Math.round(rect.left) + "," + Math.round(rect.top) +
+        " to " + Math.round(rect.right) + "," + Math.round(rect.bottom) + "\n" +
+      "chart zoom: " + chartZoom.toFixed(2) + "x";
+  }
   function handleChartWheel(event) {
     var rect=chartElement.getBoundingClientRect();
-    if (event.clientX<rect.left || event.clientX>rect.right ||
-        event.clientY<rect.top || event.clientY>rect.bottom) return;
+    var inChart = event.clientX>=rect.left && event.clientX<=rect.right &&
+      event.clientY>=rect.top && event.clientY<=rect.bottom;
+    if (!inChart) {
+      showZoomDebug(event,rect,false);
+      return;
+    }
 
     if (event.ctrlKey) {
       if (event.cancelable) event.preventDefault();
@@ -918,7 +943,6 @@ function drawChart(data) {
       var oldSpan=1/chartZoom;
       var oldStart=(1-oldSpan)*chartCenter;
       var anchorTime=oldStart+anchor*oldSpan;
-      // A stronger response makes the full 1x–8x range reachable in a few gestures.
       var factor=Math.exp(-event.deltaY*0.08);
       var nextZoom=Math.max(1,Math.min(8,chartZoom*factor));
       var newSpan=1/nextZoom;
@@ -937,6 +961,7 @@ function drawChart(data) {
         if (currentData) drawChart(currentData);
       }
     }
+    showZoomDebug(event,rect,true);
   }
   // Object options ensure passive:false on modern Firefox; the fallback keeps
   // older Safari/iOS touch support independent of this desktop wheel handler.
