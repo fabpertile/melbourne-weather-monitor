@@ -756,8 +756,7 @@ function drawChart(data) {
 
         if (currentTemp !== null && !isNaN(currentTemp)) {
 
-          var currentAt = new Date(days[todayIndex].date+"T12:00:00").getTime();
-          var currentX = chartX(currentAt);
+          var currentX = chartX(new Date().getTime());   // sits at the time now
 
           var currentY = top + plotH -
             ((currentTemp - min) / (max - min)) * plotH;
@@ -1083,6 +1082,9 @@ function drawChart(data) {
   },false);
   window.addEventListener("mouseup",function() { dragTime=null; },false);
   chartElement.addEventListener("dblclick",function() { setView(1,0,0); },false);
+
+  // Redraw each minute so the current-temperature dot keeps up with the clock.
+  window.setInterval(function() { if (!chartTouch) scheduleChartDraw(); },60000);
   chartElement.addEventListener("gesturestart",function(event) { event.preventDefault(); },false);
   chartElement.addEventListener("gesturechange",function(event) { event.preventDefault(); },false);
   chartElement.addEventListener("gestureend",function(event) { event.preventDefault(); },false);
