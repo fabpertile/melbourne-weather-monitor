@@ -89,6 +89,7 @@ button { cursor:pointer; }
 .legend label { font-size:11px; color:#c4c8ce; white-space:nowrap; }
 .legend input { vertical-align:middle; margin-right:4px; }
 svg { display:block; width:100%; height:auto; overflow:visible; }
+#chart { -webkit-user-select:none; -webkit-touch-callout:none; }
 .gridline { stroke:#3a3f47; stroke-width:1; }
 .axis-text { fill:#9ba2ad; font-size:10px; }
 .today-line { stroke:#c7cbd1; stroke-width:1.2; stroke-dasharray:4 4; opacity:.65; }
@@ -242,6 +243,12 @@ setInterval(updateDashboardDateTime, 1000);
 
   var currentData = null;
   var selected = 0;
+  var chartZoom = 1;
+  var chartCenter = 0.5;
+  var chartTouch = null;
+  var chartFullStart = 0;
+  var chartFullSpan = 0;
+  var chartRenderPending = false;
 
   function el(id) { return document.getElementById(id); }
 
@@ -528,6 +535,20 @@ function drawChart(data) {
     var W=1100,H=390,left=35,right=20,top=28,bottom=48;
     var plotW=W-left-right,plotH=H-top-bottom;
 
+    // Local calendar boundaries keep the divisions aligned with Melbourne time/DST.
+    var firstDay = new Date(days[0].date + "T00:00:00");
+    var lastDay = new Date(days[days.length-1].date + "T00:00:00");
+    lastDay.setDate(lastDay.getDate()+1);
+    var fullStart = firstDay.getTime();
+    var fullEnd = lastDay.getTime();
+    var fullSpan = Math.max(1,fullEnd-fullStart);
+    chartFullStart = fullStart;
+    chartFullSpan = fullSpan;
+    var visibleSpan = fullSpan/chartZoom;
+    var visibleStart = fullStart + (fullSpan-visibleSpan)*chartCenter;
+    var visibleEnd = visibleStart + visibleSpan;
+    function chartX(time) { return left + plotW*(time-visibleStart)/visibleSpan; }
+
     var todayKey=data.today;
 
     var series=[
@@ -556,7 +577,8 @@ function drawChart(data) {
     }
 
     if (todayIndex>=0) {
-      var tx=left+(plotW*todayIndex/Math.max(1,days.length-1));
+      var todayAt = new Date(days[todayIndex].date + "T12:00:00").getTime();
+      var tx=chartX(todayAt);
 
       html+='<line x1="'+tx+'" y1="'+top+
         '" x2="'+tx+'" y2="'+(top+plotH)+
@@ -567,7 +589,9 @@ function drawChart(data) {
     }
 
     for (var x=0;x<days.length;x++) {
-      var px=left+(plotW*x/Math.max(1,days.length-1));
+      var dateAt=new Date(days[x].date+"T12:00:00").getTime();
+      var px=chartX(dateAt);
+      if (px < left-1 || px > W-right+1) continue;
       var date=new Date(days[x].date+"T12:00:00");
 
       var label=("0"+date.getDate()).slice(-2)+
@@ -615,7 +639,9 @@ function drawChart(data) {
 
         if (value===null) continue;
 
-        var xx=left+(plotW*p/Math.max(1,days.length-1));
+        var pointAt=new Date(days[p].date+"T12:00:00").getTime();
+        var xx=chartX(pointAt);
+        if (xx < left-30 || xx > W-right+30) continue;
         var yy=top+plotH-((value-min)/(max-min))*plotH;
 
         points.push({x:xx,y:yy,value:value,
@@ -713,8 +739,8 @@ function drawChart(data) {
 
         if (currentTemp !== null && !isNaN(currentTemp)) {
 
-          var currentX = left +
-            (plotW * todayIndex / Math.max(1, days.length - 1));
+          var currentAt = new Date(days[todayIndex].date+"T12:00:00").getTime();
+          var currentX = chartX(currentAt);
 
           var currentY = top + plotH -
             ((currentTemp - min) / (max - min)) * plotH;
@@ -733,8 +759,8 @@ function drawChart(data) {
     // Estimated tide overlay. Heights are normalised independently from weather data.
     // The curve is extrapolated from BOM's next high/low pair and is not an official 7-day table.
     if (el("showTide").checked && data.tide && data.tide.points && days.length > 1) {
-      var tideStart = new Date(days[0].date + "T12:00:00").getTime();
-      var tideEnd = new Date(days[days.length-1].date + "T12:00:00").getTime();
+      var tideStart = visibleStart;
+      var tideEnd = visibleEnd;
       var tideMin = data.tide.points[0].height;
       var tideMax = tideMin;
       for (var tideScan=0; tideScan<data.tide.points.length; tideScan++) {
@@ -762,17 +788,23 @@ function drawChart(data) {
     // Moon illumination overlay: new moon at the bottom, full moon at the top.
     if (el("showMoon").checked && days.length) {
       var moonPath = "";
+      var moonStarted = false;
       for (var moonIndex=0; moonIndex<days.length; moonIndex++) {
         var illumination = moonIllumination(days[moonIndex].date);
-        var moonX = left + (plotW * moonIndex / Math.max(1, days.length-1));
+        var moonAt = new Date(days[moonIndex].date+"T12:00:00").getTime();
+        var moonX = chartX(moonAt);
+        if (moonX < left-1 || moonX > W-right+1) continue;
         var moonY = top + plotH - illumination * plotH;
-        moonPath += (moonIndex===0 ? "M" : "L") + moonX + "," + moonY + " ";
+        moonPath += (moonStarted ? "L" : "M") + moonX + "," + moonY + " ";
+        moonStarted = true;
       }
       html += '<path d="' + moonPath +
         '" fill="none" stroke="#f4f5f7" stroke-width="3" stroke-linejoin="round"/>';
       for (var moonDot=0; moonDot<days.length; moonDot++) {
         var dotIllumination = moonIllumination(days[moonDot].date);
-        var dotX = left + (plotW * moonDot / Math.max(1, days.length-1));
+        var dotAt = new Date(days[moonDot].date+"T12:00:00").getTime();
+        var dotX = chartX(dotAt);
+        if (dotX < left-1 || dotX > W-right+1) continue;
         var dotY = top + plotH - dotIllumination * plotH;
         html += '<circle cx="' + dotX + '" cy="' + dotY +
           '" r="2.7" fill="#f4f5f7"/>';
@@ -781,6 +813,32 @@ function drawChart(data) {
 
     html += placeLabels(labels,obstacles,12,top+plotH+10);
 
+    // Three-hour local-time divisions appear only when the timeline is zoomed.
+    if (chartZoom > 1.35) {
+      var tickDay = new Date(visibleStart);
+      tickDay.setHours(0,0,0,0);
+      for (var dayCount=0; dayCount<12; dayCount++) {
+        for (var tickHour=0; tickHour<24; tickHour+=3) {
+          var tickDate = new Date(tickDay.getTime());
+          tickDate.setHours(tickHour,0,0,0);
+          var tickAt = tickDate.getTime();
+          if (tickAt < visibleStart || tickAt > visibleEnd) continue;
+          var tickX = chartX(tickAt);
+          if (tickX < left || tickX > W-right) continue;
+          var midday = tickHour===12;
+          html += '<line x1="'+tickX+'" y1="'+(H-bottom+3)+
+            '" x2="'+tickX+'" y2="'+(H-bottom+(midday?14:7))+
+            '" stroke="'+(midday?"#c7cbd1":"#747d89")+
+            '" stroke-width="'+(midday?2:1)+'"/>';
+          if (midday) html += '<text x="'+tickX+'" y="'+(H-4)+
+            '" text-anchor="middle" class="axis-text">12:00</text>';
+        }
+        tickDay.setDate(tickDay.getDate()+1);
+      }
+    }
+
+    // Transparent hit surface catches touches even between plotted lines.
+    html += '<rect x="0" y="0" width="1100" height="390" fill="#000" fill-opacity="0" pointer-events="all"/>';
     svg.innerHTML = html;
   }
 
@@ -862,6 +920,58 @@ function drawChart(data) {
     populateLocations();
     loadWeather();
   }
+
+  // iPad Safari: horizontal finger separation controls zoom; midpoint movement pans.
+  var chartElement = el("chart");
+  function clampChart(value,min,max) { return Math.max(min,Math.min(max,value)); }
+  function chartTouchFraction(pageX,rect) {
+    var svgX = (pageX-rect.left-window.pageXOffset)/rect.width*1100;
+    return clampChart((svgX-35)/1045,0,1);
+  }
+  function scheduleChartDraw() {
+    if (chartRenderPending || !currentData) return;
+    chartRenderPending = true;
+    var render = function() { chartRenderPending=false; if (currentData) drawChart(currentData); };
+    if (window.requestAnimationFrame) window.requestAnimationFrame(render);
+    else window.setTimeout(render,16);
+  }
+  chartElement.addEventListener("touchstart",function(event) {
+    if (!currentData || event.touches.length!==2) return;
+    event.preventDefault();
+    var rect=chartElement.getBoundingClientRect();
+    var midpoint=(event.touches[0].pageX+event.touches[1].pageX)/2;
+    var fraction=chartTouchFraction(midpoint,rect);
+    var dx=event.touches[0].pageX-event.touches[1].pageX;
+    var visibleSpan=chartFullSpan/chartZoom;
+    var visibleStart=chartFullStart+(chartFullSpan-visibleSpan)*chartCenter;
+    chartTouch={distance:Math.max(1,Math.abs(dx)),zoom:chartZoom,
+      anchorTime:visibleStart+fraction*visibleSpan};
+  },false);
+  chartElement.addEventListener("touchmove",function(event) {
+    if (!chartTouch || event.touches.length!==2) return;
+    event.preventDefault();
+    var rect=chartElement.getBoundingClientRect();
+    var midpoint=(event.touches[0].pageX+event.touches[1].pageX)/2;
+    var fraction=chartTouchFraction(midpoint,rect);
+    var dx=event.touches[0].pageX-event.touches[1].pageX;
+    var nextZoom=clampChart(chartTouch.zoom*Math.abs(dx)/chartTouch.distance,1,24);
+    var nextSpan=chartFullSpan/nextZoom;
+    if (nextZoom<=1.001) {
+      chartZoom=1;
+      chartCenter=0.5;
+    } else {
+      var nextStart=chartTouch.anchorTime-fraction*nextSpan;
+      chartZoom=nextZoom;
+      chartCenter=clampChart((nextStart-chartFullStart)/(chartFullSpan-nextSpan),0,1);
+    }
+    scheduleChartDraw();
+  },false);
+  function endChartTouch() { chartTouch=null; }
+  chartElement.addEventListener("touchend",endChartTouch,false);
+  chartElement.addEventListener("touchcancel",endChartTouch,false);
+  chartElement.addEventListener("gesturestart",function(event) { event.preventDefault(); },false);
+  chartElement.addEventListener("gesturechange",function(event) { event.preventDefault(); },false);
+  chartElement.addEventListener("gestureend",function(event) { event.preventDefault(); },false);
 
   el("location").onchange=function() {
     selected=parseInt(this.value,10)||0;
