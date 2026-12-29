@@ -96,7 +96,7 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
 .today-line { stroke:#c7cbd1; stroke-width:1.2; stroke-dasharray:4 4; opacity:.65; }
 .today-text { fill:#d9dce1; font-size:10px; }
 .footer {
-  color:#89919c; font-size:10px; text-align:right;
+  color:#89919c; font-size:5px; text-align:right;
   padding:9px 2px;
 }
 .status { color:#aab2bd; font-size:11px; margin-top:8px; }
@@ -196,13 +196,12 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
   </svg>
   </div>
   <div class="status" id="status">Connecting to weather service...</div>
-  <div class="status" id="note"></div>
 </div>
 
+
 <div class="footer">
-  Data: Bureau of Meteorology (observations and forecasts) · Open-Meteo fills values not available from BOM · Refreshes hourly<br>
-  Tide predictions &copy; Commonwealth of Australia 2026, Bureau of Meteorology. Modified into a curve; not endorsed by the Bureau.
-  <a href="https://www.bom.gov.au/oceanography/projects/ntc/vic_tide_tables.shtml" style="color:inherit">BOM disclaimers and conditions</a>
+  Weather data and tide predictions &copy; Commonwealth of Australia 2026, Bureau of Meteorology.
+  This product is based on Bureau of Meteorology information that has subsequently been modified. The Bureau does not necessarily support or endorse, or have any connection with, the product. In respect of that part of the information which is sourced from the Bureau, and to the maximum extent permitted by law: (i) The Bureau makes no representation and gives no warranty of any kind whether express, implied, statutory or otherwise in respect to the availability, accuracy, currency, completeness, quality or reliability of the information or that the information will be fit for any particular purpose or will not infringe any third party Intellectual Property rights; and (ii) the Bureau's liability for any loss, damage, cost or expense resulting from use of, or reliance on, the information is entirely excluded.
 </div>
 
 <script>
@@ -396,23 +395,7 @@ function loadWeather() {
       return;
     }
 
-    var status = "Updated: " + new Date().toLocaleTimeString("en-AU") +
-      " · " + loc.name + " · Source: Bureau of Meteorology";
-    if (data.station) status += " (" + data.station + ")";
-    if (data.warnings && data.warnings.length) {
-      status += " · Notice: " + data.warnings.join("; ");
-    }
-    el("status").innerHTML = status;
-
-    var note = "Hollow dots = Open-Meteo values filling data not available from BOM";
-    if (data.gapFill && data.gapFill.used && data.gapFill.used.length) {
-      note += " (" + data.gapFill.used.join(", ") + ")";
-    }
-    note += ". White line = estimated lunar illumination (full moon at top, new moon at bottom).";
-    note += " Dark blue line = BOM predicted Williamstown tide, smoothed between highs and lows (weather not included; not for navigation).";
-    note += ". * = oldest day is partial (BOM keeps 72 hours of observations).";
-    note += " Zoom in for BOM hourly temperature.";
-    el("note").innerHTML = note;
+    el("status").innerHTML = "Updated: " + new Date().toLocaleTimeString("en-AU");
   });
 }
 
@@ -1068,6 +1051,38 @@ function drawChart(data) {
     chartTouch=null;
   },false);
   chartElement.addEventListener("touchcancel",function() { chartTouch=null; },false);
+
+  // Computers: wheel or trackpad pinch zooms, sideways scroll or drag pans,
+  // double-click resets.
+  function viewStart() {
+    return chartFullStart+(chartFullSpan-chartFullSpan/chartZoom)*chartCenter;
+  }
+  chartElement.addEventListener("wheel",function(event) {
+    if (!currentData) return;
+    event.preventDefault();
+    var unit=event.deltaMode===1 ? 33 : (event.deltaMode===2 ? 300 : 1);
+    var dx=event.deltaX*unit, dy=event.deltaY*unit;
+    var span=chartFullSpan/chartZoom;
+    if (!event.ctrlKey && Math.abs(dx)>Math.abs(dy)) {
+      setView(chartZoom,viewStart()+dx/chartElement.offsetWidth*span,0);
+      return;
+    }
+    var fraction=clampChart(plotFraction(event.pageX),0,1);
+    // a trackpad pinch arrives as ctrl+wheel with much smaller steps
+    var factor=Math.exp(-clampChart(dy,-100,100)*(event.ctrlKey ? 0.01 : 0.002));
+    setView(chartZoom*factor,viewStart()+fraction*span,fraction);
+  },false);
+  var dragTime=null;
+  chartElement.addEventListener("mousedown",function(event) {
+    if (!currentData || event.button!==0) return;
+    event.preventDefault();
+    dragTime=viewStart()+plotFraction(event.pageX)*chartFullSpan/chartZoom;
+  },false);
+  window.addEventListener("mousemove",function(event) {
+    if (dragTime!==null) setView(chartZoom,dragTime,plotFraction(event.pageX));
+  },false);
+  window.addEventListener("mouseup",function() { dragTime=null; },false);
+  chartElement.addEventListener("dblclick",function() { setView(1,0,0); },false);
   chartElement.addEventListener("gesturestart",function(event) { event.preventDefault(); },false);
   chartElement.addEventListener("gesturechange",function(event) { event.preventDefault(); },false);
   chartElement.addEventListener("gestureend",function(event) { event.preventDefault(); },false);
