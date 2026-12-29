@@ -200,26 +200,6 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
 </div>
 
 <script>
-/* Temporary top-level diagnostics: independent of dashboard initialisation. */
-(function () {
-  var query = window.location.search || "";
-  if (!/(?:^|[?&])debugZoom=1(?:&|$)/.test(query)) return;
-  var panel = document.createElement("pre");
-  panel.id = "zoom-diagnostic-panel";
-  panel.style.cssText = "position:fixed;z-index:2147483647;left:8px;right:8px;bottom:8px;margin:0;padding:12px;background:#101820;color:#b9f6ca;border:2px solid #8bd66c;border-radius:5px;font:13px/1.5 monospace;white-space:pre-wrap;pointer-events:none";
-  panel.textContent = "ZOOM DIAGNOSTICS ACTIVE\\nPage script started. Waiting for wheel events...";
-  function report(e) {
-    panel.textContent = "ZOOM DIAGNOSTICS ACTIVE\\nWheel events: " + (window.__zoomWheelCount = (window.__zoomWheelCount || 0) + 1) +
-      "\\nctrlKey: " + e.ctrlKey + " | metaKey: " + e.metaKey +
-      "\\ncancelable: " + e.cancelable + " | defaultPrevented: " + e.defaultPrevented +
-      "\\ndeltaX: " + e.deltaX + " | deltaY: " + e.deltaY +
-      "\\npointer: " + e.clientX + ", " + e.clientY;
-  }
-  document.addEventListener("DOMContentLoaded", function () {
-    document.body.appendChild(panel);
-    window.addEventListener("wheel", report, true);
-  });
-})();
 function pad2(n) { return (n < 10 ? "0" : "") + n; }
 
 function updateDashboardDateTime() {
@@ -922,74 +902,7 @@ function drawChart(data) {
     loadWeather();
   }
 
-  // Temporary diagnostics are enabled only with ?debugZoom=1.
   var chartElement = el("chart");
-  var zoomDebug = /(?:\?|&)debugZoom=1(?:&|$)/.test(window.location.search);
-  var zoomDebugCount = 0;
-  var zoomDebugPanel = null;
-  if (zoomDebug) {
-    zoomDebugPanel = document.createElement("pre");
-    zoomDebugPanel.style.cssText = "position:fixed;z-index:99999;left:8px;right:8px;bottom:8px;margin:0;padding:10px;background:#101820;color:#b9f6ca;border:1px solid #8bd66c;border-radius:5px;font:12px/1.45 monospace;white-space:pre-wrap;pointer-events:none";
-    zoomDebugPanel.textContent = "ZOOM DIAGNOSTICS READY — pinch over the chart";
-    document.body.appendChild(zoomDebugPanel);
-  }
-  function showZoomDebug(event, rect, inChart) {
-    if (!zoomDebugPanel) return;
-    zoomDebugCount++;
-    zoomDebugPanel.textContent =
-      "ZOOM DIAGNOSTICS (temporary)\n" +
-      "wheel events: " + zoomDebugCount + "\n" +
-      "ctrlKey: " + event.ctrlKey + " | metaKey: " + event.metaKey + "\n" +
-      "cancelable: " + event.cancelable + " | defaultPrevented: " + event.defaultPrevented + "\n" +
-      "deltaX: " + event.deltaX.toFixed(2) + " | deltaY: " + event.deltaY.toFixed(2) + "\n" +
-      "pointer inside chart: " + inChart + "\n" +
-      "pointer: " + event.clientX + ", " + event.clientY + "\n" +
-      "chart bounds: " + Math.round(rect.left) + "," + Math.round(rect.top) +
-        " to " + Math.round(rect.right) + "," + Math.round(rect.bottom) + "\n" +
-      "chart zoom: " + chartZoom.toFixed(2) + "x";
-  }
-  function handleChartWheel(event) {
-    var rect=chartElement.getBoundingClientRect();
-    var inChart = event.clientX>=rect.left && event.clientX<=rect.right &&
-      event.clientY>=rect.top && event.clientY<=rect.bottom;
-    if (!inChart) {
-      showZoomDebug(event,rect,false);
-      return;
-    }
-
-    if (event.ctrlKey) {
-      if (event.cancelable) event.preventDefault();
-      var anchor=Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width));
-      var oldSpan=1/chartZoom;
-      var oldStart=(1-oldSpan)*chartCenter;
-      var anchorTime=oldStart+anchor*oldSpan;
-      var factor=Math.exp(-event.deltaY*0.08);
-      var nextZoom=Math.max(1,Math.min(8,chartZoom*factor));
-      var newSpan=1/nextZoom;
-      var newStart=anchorTime-anchor*newSpan;
-      chartZoom=nextZoom;
-      chartCenter=Math.max(0,Math.min(1,newStart/(1-newSpan||1)));
-      if (chartZoom===1) chartCenter=0.5;
-      if (currentData) drawChart(currentData);
-    } else if (chartZoom>1 && Math.abs(event.deltaX)>Math.abs(event.deltaY)) {
-      if (event.cancelable) event.preventDefault();
-      var span=1/chartZoom;
-      var available=1-span;
-      if (available>0) {
-        chartCenter=Math.max(0,Math.min(1,chartCenter+
-          event.deltaX/chartElement.clientWidth*span/available));
-        if (currentData) drawChart(currentData);
-      }
-    }
-    showZoomDebug(event,rect,true);
-  }
-  // Object options ensure passive:false on modern Firefox; the fallback keeps
-  // older Safari/iOS touch support independent of this desktop wheel handler.
-  try {
-    window.addEventListener("wheel",handleChartWheel,{capture:true,passive:false});
-  } catch(wheelOptionsError) {
-    window.addEventListener("wheel",handleChartWheel,true);
-  }
 
   // Pinch with two fingers to zoom horizontally; two-finger movement pans.
   chartElement.addEventListener("touchstart",function(event) {
