@@ -200,26 +200,6 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
 </div>
 
 <script>
-/* Temporary top-level diagnostics: independent of dashboard initialisation. */
-(function () {
-  var query = window.location.search || "";
-  if (!/(?:^|[?&])debugZoom=1(?:&|$)/.test(query)) return;
-  var panel = document.createElement("pre");
-  panel.id = "zoom-diagnostic-panel";
-  panel.style.cssText = "position:fixed;z-index:2147483647;left:8px;right:8px;bottom:8px;margin:0;padding:12px;background:#101820;color:#b9f6ca;border:2px solid #8bd66c;border-radius:5px;font:13px/1.5 monospace;white-space:pre-wrap;pointer-events:none";
-  panel.textContent = "ZOOM DIAGNOSTICS ACTIVE\\nPage script started. Waiting for wheel events...";
-  function report(e) {
-    panel.textContent = "ZOOM DIAGNOSTICS ACTIVE\\nWheel events: " + (window.__zoomWheelCount = (window.__zoomWheelCount || 0) + 1) +
-      "\\nctrlKey: " + e.ctrlKey + " | metaKey: " + e.metaKey +
-      "\\ncancelable: " + e.cancelable + " | defaultPrevented: " + e.defaultPrevented +
-      "\\ndeltaX: " + e.deltaX + " | deltaY: " + e.deltaY +
-      "\\npointer: " + e.clientX + ", " + e.clientY;
-  }
-  document.addEventListener("DOMContentLoaded", function () {
-    document.body.appendChild(panel);
-    window.addEventListener("wheel", report, true);
-  });
-})();
 function pad2(n) { return (n < 10 ? "0" : "") + n; }
 
 function updateDashboardDateTime() {
@@ -262,9 +242,6 @@ setInterval(updateDashboardDateTime, 1000);
 
   var currentData = null;
   var selected = 0;
-  var chartZoom = 1;
-  var chartCenter = 0.5;
-  var chartTouch = null;
 
   function el(id) { return document.getElementById(id); }
 
@@ -550,13 +527,6 @@ function drawChart(data) {
 
     var W=1100,H=390,left=35,right=20,top=28,bottom=48;
     var plotW=W-left-right,plotH=H-top-bottom;
-    var fullStart = new Date(days[0].date + "T00:00:00").getTime();
-    var fullEnd = new Date(days[days.length-1].date + "T00:00:00").getTime() + 86400000;
-    var fullSpan = Math.max(1,fullEnd-fullStart);
-    var visibleSpan = fullSpan/chartZoom;
-    var visibleStart = fullStart + (fullSpan-visibleSpan)*chartCenter;
-    var visibleEnd = visibleStart + visibleSpan;
-    function chartX(time) { return left + plotW*(time-visibleStart)/visibleSpan; }
 
     var todayKey=data.today;
 
@@ -586,8 +556,7 @@ function drawChart(data) {
     }
 
     if (todayIndex>=0) {
-      var todayAt = new Date(days[todayIndex].date + "T12:00:00").getTime();
-      var tx=chartX(todayAt);
+      var tx=left+(plotW*todayIndex/Math.max(1,days.length-1));
 
       html+='<line x1="'+tx+'" y1="'+top+
         '" x2="'+tx+'" y2="'+(top+plotH)+
@@ -598,9 +567,7 @@ function drawChart(data) {
     }
 
     for (var x=0;x<days.length;x++) {
-      var dateAt=new Date(days[x].date+"T12:00:00").getTime();
-      var px=chartX(dateAt);
-      if (px < left-1 || px > W-right+1) continue;
+      var px=left+(plotW*x/Math.max(1,days.length-1));
       var date=new Date(days[x].date+"T12:00:00");
 
       var label=("0"+date.getDate()).slice(-2)+
@@ -648,9 +615,7 @@ function drawChart(data) {
 
         if (value===null) continue;
 
-        var pointAt=new Date(days[p].date+"T12:00:00").getTime();
-        var xx=chartX(pointAt);
-        if (xx < left-30 || xx > W-right+30) continue;
+        var xx=left+(plotW*p/Math.max(1,days.length-1));
         var yy=top+plotH-((value-min)/(max-min))*plotH;
 
         points.push({x:xx,y:yy,value:value,
@@ -748,8 +713,8 @@ function drawChart(data) {
 
         if (currentTemp !== null && !isNaN(currentTemp)) {
 
-          var currentAt = new Date(days[todayIndex].date+"T12:00:00").getTime();
-          var currentX = chartX(currentAt);
+          var currentX = left +
+            (plotW * todayIndex / Math.max(1, days.length - 1));
 
           var currentY = top + plotH -
             ((currentTemp - min) / (max - min)) * plotH;
@@ -768,8 +733,8 @@ function drawChart(data) {
     // Estimated tide overlay. Heights are normalised independently from weather data.
     // The curve is extrapolated from BOM's next high/low pair and is not an official 7-day table.
     if (el("showTide").checked && data.tide && data.tide.points && days.length > 1) {
-      var tideStart = visibleStart;
-      var tideEnd = visibleEnd;
+      var tideStart = new Date(days[0].date + "T12:00:00").getTime();
+      var tideEnd = new Date(days[days.length-1].date + "T12:00:00").getTime();
       var tideMin = data.tide.points[0].height;
       var tideMax = tideMin;
       for (var tideScan=0; tideScan<data.tide.points.length; tideScan++) {
@@ -797,47 +762,23 @@ function drawChart(data) {
     // Moon illumination overlay: new moon at the bottom, full moon at the top.
     if (el("showMoon").checked && days.length) {
       var moonPath = "";
-      var moonStarted = false;
       for (var moonIndex=0; moonIndex<days.length; moonIndex++) {
         var illumination = moonIllumination(days[moonIndex].date);
-        var moonAt = new Date(days[moonIndex].date+"T12:00:00").getTime();
-        var moonX = chartX(moonAt);
-        if (moonX < left-1 || moonX > W-right+1) continue;
+        var moonX = left + (plotW * moonIndex / Math.max(1, days.length-1));
         var moonY = top + plotH - illumination * plotH;
-        moonPath += (moonStarted ? "L" : "M") + moonX + "," + moonY + " ";
-        moonStarted = true;
+        moonPath += (moonIndex===0 ? "M" : "L") + moonX + "," + moonY + " ";
       }
       html += '<path d="' + moonPath +
         '" fill="none" stroke="#f4f5f7" stroke-width="3" stroke-linejoin="round"/>';
       for (var moonDot=0; moonDot<days.length; moonDot++) {
         var dotIllumination = moonIllumination(days[moonDot].date);
-        var dotAt = new Date(days[moonDot].date+"T12:00:00").getTime();
-        var dotX = chartX(dotAt);
-        if (dotX < left-1 || dotX > W-right+1) continue;
+        var dotX = left + (plotW * moonDot / Math.max(1, days.length-1));
         var dotY = top + plotH - dotIllumination * plotH;
         html += '<circle cx="' + dotX + '" cy="' + dotY +
           '" r="2.7" fill="#f4f5f7"/>';
       }
     }
 
-    // Three-hour time divisions appear only when the timeline is magnified.
-    if (chartZoom > 1.35) {
-      var tickStep = 3*60*60*1000;
-      var tickAt = Math.ceil(visibleStart/tickStep)*tickStep;
-      for (;tickAt<visibleEnd;tickAt+=tickStep) {
-        var tickDate = new Date(tickAt);
-        var tickHour = tickDate.getHours();
-        var midday = tickHour===12;
-        var tickX = chartX(tickAt);
-        if (tickX<left || tickX>W-right) continue;
-        html += '<line x1="'+tickX+'" y1="'+(H-bottom+3)+
-          '" x2="'+tickX+'" y2="'+(H-bottom+(midday?13:7))+ 
-          '" stroke="'+(midday?'#c7cbd1':'#747d89')+ 
-          '" stroke-width="'+(midday?2:1)+'"/>';
-        if (midday) html += '<text x="'+tickX+'" y="'+(H-4)+
-          '" text-anchor="middle" class="axis-text">12:00</text>';
-      }
-    }
     html += placeLabels(labels,obstacles,12,top+plotH+10);
 
     svg.innerHTML = html;
@@ -921,110 +862,6 @@ function drawChart(data) {
     populateLocations();
     loadWeather();
   }
-
-  // Temporary diagnostics are enabled only with ?debugZoom=1.
-  var chartElement = el("chart");
-  var zoomDebug = /(?:\?|&)debugZoom=1(?:&|$)/.test(window.location.search);
-  var zoomDebugCount = 0;
-  var zoomDebugPanel = null;
-  if (zoomDebug) {
-    zoomDebugPanel = document.createElement("pre");
-    zoomDebugPanel.style.cssText = "position:fixed;z-index:99999;left:8px;right:8px;bottom:8px;margin:0;padding:10px;background:#101820;color:#b9f6ca;border:1px solid #8bd66c;border-radius:5px;font:12px/1.45 monospace;white-space:pre-wrap;pointer-events:none";
-    zoomDebugPanel.textContent = "ZOOM DIAGNOSTICS READY — pinch over the chart";
-    document.body.appendChild(zoomDebugPanel);
-  }
-  function showZoomDebug(event, rect, inChart) {
-    if (!zoomDebugPanel) return;
-    zoomDebugCount++;
-    zoomDebugPanel.textContent =
-      "ZOOM DIAGNOSTICS (temporary)\n" +
-      "wheel events: " + zoomDebugCount + "\n" +
-      "ctrlKey: " + event.ctrlKey + " | metaKey: " + event.metaKey + "\n" +
-      "cancelable: " + event.cancelable + " | defaultPrevented: " + event.defaultPrevented + "\n" +
-      "deltaX: " + event.deltaX.toFixed(2) + " | deltaY: " + event.deltaY.toFixed(2) + "\n" +
-      "pointer inside chart: " + inChart + "\n" +
-      "pointer: " + event.clientX + ", " + event.clientY + "\n" +
-      "chart bounds: " + Math.round(rect.left) + "," + Math.round(rect.top) +
-        " to " + Math.round(rect.right) + "," + Math.round(rect.bottom) + "\n" +
-      "chart zoom: " + chartZoom.toFixed(2) + "x";
-  }
-  function handleChartWheel(event) {
-    var rect=chartElement.getBoundingClientRect();
-    var inChart = event.clientX>=rect.left && event.clientX<=rect.right &&
-      event.clientY>=rect.top && event.clientY<=rect.bottom;
-    if (!inChart) {
-      showZoomDebug(event,rect,false);
-      return;
-    }
-
-    if (event.ctrlKey) {
-      if (event.cancelable) event.preventDefault();
-      var anchor=Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width));
-      var oldSpan=1/chartZoom;
-      var oldStart=(1-oldSpan)*chartCenter;
-      var anchorTime=oldStart+anchor*oldSpan;
-      var factor=Math.exp(-event.deltaY*0.08);
-      var nextZoom=Math.max(1,Math.min(8,chartZoom*factor));
-      var newSpan=1/nextZoom;
-      var newStart=anchorTime-anchor*newSpan;
-      chartZoom=nextZoom;
-      chartCenter=Math.max(0,Math.min(1,newStart/(1-newSpan||1)));
-      if (chartZoom===1) chartCenter=0.5;
-      if (currentData) drawChart(currentData);
-    } else if (chartZoom>1 && Math.abs(event.deltaX)>Math.abs(event.deltaY)) {
-      if (event.cancelable) event.preventDefault();
-      var span=1/chartZoom;
-      var available=1-span;
-      if (available>0) {
-        chartCenter=Math.max(0,Math.min(1,chartCenter+
-          event.deltaX/chartElement.clientWidth*span/available));
-        if (currentData) drawChart(currentData);
-      }
-    }
-    showZoomDebug(event,rect,true);
-  }
-  // Object options ensure passive:false on modern Firefox; the fallback keeps
-  // older Safari/iOS touch support independent of this desktop wheel handler.
-  try {
-    window.addEventListener("wheel",handleChartWheel,{capture:true,passive:false});
-  } catch(wheelOptionsError) {
-    window.addEventListener("wheel",handleChartWheel,true);
-  }
-
-  // Pinch with two fingers to zoom horizontally; two-finger movement pans.
-  chartElement.addEventListener("touchstart",function(event) {
-    if (event.touches.length===2) {
-      event.preventDefault();
-      var dx=event.touches[0].pageX-event.touches[1].pageX;
-      var dy=event.touches[0].pageY-event.touches[1].pageY;
-      chartTouch={distance:Math.sqrt(dx*dx+dy*dy),zoom:chartZoom,center:chartCenter,
-        midpoint:(event.touches[0].pageX+event.touches[1].pageX)/2};
-    }
-  },false);
-  chartElement.addEventListener("touchmove",function(event) {
-    if (!chartTouch || event.touches.length!==2) return;
-    event.preventDefault();
-    var dx=event.touches[0].pageX-event.touches[1].pageX;
-    var dy=event.touches[0].pageY-event.touches[1].pageY;
-    var distance=Math.sqrt(dx*dx+dy*dy);
-    var rect=chartElement.getBoundingClientRect();
-    var midpoint=(event.touches[0].pageX+event.touches[1].pageX)/2;
-    var anchor=Math.max(0,Math.min(1,(midpoint-rect.left-window.pageXOffset)/rect.width));
-    var oldZoom=chartZoom;
-    var nextZoom=Math.max(1,Math.min(8,chartTouch.zoom*distance/Math.max(1,chartTouch.distance)));
-    var oldSpan=1/chartTouch.zoom;
-    var oldStart=(1-oldSpan)*chartTouch.center;
-    var anchorTime=oldStart+anchor*oldSpan;
-    var newSpan=1/nextZoom;
-    var newStart=anchorTime-anchor*newSpan;
-    chartZoom=nextZoom;
-    chartCenter=Math.max(0,Math.min(1,(newStart/(1-newSpan||1))));
-    if (chartZoom===1) chartCenter=0.5;
-    if (currentData) drawChart(currentData);
-  },false);
-  function endChartTouch() { chartTouch=null; }
-  chartElement.addEventListener("touchend",endChartTouch,false);
-  chartElement.addEventListener("touchcancel",endChartTouch,false);
 
   el("location").onchange=function() {
     selected=parseInt(this.value,10)||0;
