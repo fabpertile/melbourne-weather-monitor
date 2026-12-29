@@ -942,9 +942,10 @@ function drawChart(data) {
     var midpoint=(event.touches[0].pageX+event.touches[1].pageX)/2;
     var fraction=chartTouchFraction(midpoint,rect);
     var dx=event.touches[0].pageX-event.touches[1].pageX;
+    var dy=event.touches[0].pageY-event.touches[1].pageY;
     var visibleSpan=chartFullSpan/chartZoom;
     var visibleStart=chartFullStart+(chartFullSpan-visibleSpan)*chartCenter;
-    chartTouch={distance:Math.max(1,Math.abs(dx)),zoom:chartZoom,
+    chartTouch={distance:Math.max(1,Math.sqrt(dx*dx+dy*dy)),zoom:chartZoom,
       anchorTime:visibleStart+fraction*visibleSpan};
   },false);
   chartElement.addEventListener("touchmove",function(event) {
@@ -954,7 +955,9 @@ function drawChart(data) {
     var midpoint=(event.touches[0].pageX+event.touches[1].pageX)/2;
     var fraction=chartTouchFraction(midpoint,rect);
     var dx=event.touches[0].pageX-event.touches[1].pageX;
-    var nextZoom=clampChart(chartTouch.zoom*Math.abs(dx)/chartTouch.distance,1,24);
+    var dy=event.touches[0].pageY-event.touches[1].pageY;
+    var distance=Math.sqrt(dx*dx+dy*dy);
+    var nextZoom=clampChart(chartTouch.zoom*distance/chartTouch.distance,1,24);
     var nextSpan=chartFullSpan/nextZoom;
     if (nextZoom<=1.001) {
       chartZoom=1;
