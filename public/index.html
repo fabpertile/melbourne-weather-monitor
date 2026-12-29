@@ -203,7 +203,7 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
 /* Temporary top-level diagnostics: independent of dashboard initialisation. */
 (function () {
   var query = window.location.search || "";
-  if (!/(?:^|[?&])debugZoom=1(?:&|$)/.test(query)) return;
+  if (query.indexOf("debugZoom=1") === -1) return;
   var panel = document.createElement("pre");
   panel.id = "zoom-diagnostic-panel";
   panel.style.cssText = "position:fixed;z-index:2147483647;left:8px;right:8px;bottom:8px;margin:0;padding:12px;background:#101820;color:#b9f6ca;border:2px solid #8bd66c;border-radius:5px;font:13px/1.5 monospace;white-space:pre-wrap;pointer-events:none";
@@ -215,10 +215,9 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
       "\\ndeltaX: " + e.deltaX + " | deltaY: " + e.deltaY +
       "\\npointer: " + e.clientX + ", " + e.clientY;
   }
-  document.addEventListener("DOMContentLoaded", function () {
-    document.body.appendChild(panel);
-    window.addEventListener("wheel", report, true);
-  });
+  /* This script is already inside the body: attach immediately. */
+  if (document.body) document.body.appendChild(panel);
+  window.addEventListener("wheel", report, true);
 })();
 function pad2(n) { return (n < 10 ? "0" : "") + n; }
 
