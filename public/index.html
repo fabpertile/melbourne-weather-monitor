@@ -902,19 +902,24 @@ function drawChart(data) {
     loadWeather();
   }
 
-  // Firefox trackpad pinch is delivered as a Ctrl+wheel gesture.
-  // Horizontal trackpad scrolling pans only while the chart is zoomed.
+  // Firefox and Chrome translate a macOS trackpad pinch into Ctrl+wheel.
+  // Listen at window capture phase and explicitly opt out of passive handling,
+  // otherwise Firefox may perform its own page zoom before the chart can react.
+  // Only take over gestures whose pointer is inside the chart.
   var chartElement = el("chart");
-  chartElement.addEventListener("wheel",function(event) {
+  function handleChartWheel(event) {
     var rect=chartElement.getBoundingClientRect();
-    var anchor=Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width));
+    if (event.clientX<rect.left || event.clientX>rect.right ||
+        event.clientY<rect.top || event.clientY>rect.bottom) return;
 
     if (event.ctrlKey) {
-      event.preventDefault();
+      if (event.cancelable) event.preventDefault();
+      var anchor=Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width));
       var oldSpan=1/chartZoom;
       var oldStart=(1-oldSpan)*chartCenter;
       var anchorTime=oldStart+anchor*oldSpan;
-      var factor=Math.exp(-event.deltaY*0.01);
+      // A stronger response makes the full 1x–8x range reachable in a few gestures.
+      var factor=Math.exp(-event.deltaY*0.08);
       var nextZoom=Math.max(1,Math.min(8,chartZoom*factor));
       var newSpan=1/nextZoom;
       var newStart=anchorTime-anchor*newSpan;
@@ -923,7 +928,7 @@ function drawChart(data) {
       if (chartZoom===1) chartCenter=0.5;
       if (currentData) drawChart(currentData);
     } else if (chartZoom>1 && Math.abs(event.deltaX)>Math.abs(event.deltaY)) {
-      event.preventDefault();
+      if (event.cancelable) event.preventDefault();
       var span=1/chartZoom;
       var available=1-span;
       if (available>0) {
@@ -932,7 +937,14 @@ function drawChart(data) {
         if (currentData) drawChart(currentData);
       }
     }
-  },false);
+  }
+  // Object options ensure passive:false on modern Firefox; the fallback keeps
+  // older Safari/iOS touch support independent of this desktop wheel handler.
+  try {
+    window.addEventListener("wheel",handleChartWheel,{capture:true,passive:false});
+  } catch(wheelOptionsError) {
+    window.addEventListener("wheel",handleChartWheel,true);
+  }
 
   // Pinch with two fingers to zoom horizontally; two-finger movement pans.
   chartElement.addEventListener("touchstart",function(event) {
