@@ -14,6 +14,8 @@
 //               only ~3 days of wind forecast. Open-Meteo fills ONLY those
 //               missing values; anything BOM supplies always wins.
 
+import { TIDES } from "./tides.js";
+
 const BOM_API = "https://api.weather.bom.gov.au/v1";
 const BOM_FWO = "https://www.bom.gov.au/fwo";
 const OPEN_METEO = "https://api.open-meteo.com/v1/forecast";
@@ -139,6 +141,7 @@ function readObservations(raw) {
       stamp: t.slice(0, 12),
       date: t.slice(0, 4) + "-" + t.slice(4, 6) + "-" + t.slice(6, 8),
       time: t.slice(8, 10) + ":" + t.slice(10, 12),
+      at: utcStamp(r.aifstime_utc),
       temp: num(r.air_temp),
       humidity: num(r.rel_hum),
       pressure: num(r.press_msl),
@@ -168,6 +171,32 @@ function groupObservations(rows) {
     d.wind.push(r.wind);
   });
   return byDate;
+}
+
+// ---------- hourly temperature (BOM only) ----------
+
+// Station readings for the past, then BOM's hourly forecast, then its
+// 3-hourly forecast beyond that. Open-Meteo is never used here.
+function temperatureSeries(rows, hourlyFc, threeHourlyFc) {
+  const out = [];
+  rows.forEach((r) => {
+    if (r.at !== null && r.temp !== null) out.push({ at: r.at, temp: r.temp, fc: false });
+  });
+  let end = out.length ? out[out.length - 1].at : 0;
+  [hourlyFc, threeHourlyFc].forEach((list) => {
+    list.slice().sort((a, b) => a.at - b.at).forEach((h) => {
+      if (h.temp !== null && h.at > end) {
+        out.push({ at: h.at, temp: h.temp, fc: true });
+        end = h.at;
+      }
+    });
+  });
+  return out;
+}
+
+function utcStamp(s) {
+  const m = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)/.exec(String(s || ""));
+  return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5]) : null;
 }
 
 // ---------- forecast (BOM weather API) ----------
@@ -323,67 +352,25 @@ function pad2(n) { return (n < 10 ? "0" : "") + n; }
 // BOM's public endpoint supplies the next high and low only. We anchor those two
 // events, then extend the curve using the average lunar half-cycle (about 6h 12m).
 // Heights are held at the next high/low values; this is illustrative, not navigational.
-function makeEstimatedTide(raw) {
-  const result = raw && raw.results;
-  const high = result && result.next_high;
-  const low = result && result.next_low;
-  if (!high || !low || !high.time || !low.time ||
-      num(high.height) === null || num(low.height) === null) return null;
-
-  const highEvent = { at: Number(high.time) * 1000, type: "high", height: num(high.height) };
-  const lowEvent = { at: Number(low.time) * 1000, type: "low", height: num(low.height) };
-  if (!isFinite(highEvent.at) || !isFinite(lowEvent.at) ||
-      Math.abs(highEvent.at - lowEvent.at) < 3 * 3600000 ||
-      Math.abs(highEvent.at - lowEvent.at) > 9 * 3600000) return null;
-
-  const halfCycle = 6.2103 * 3600000;
-  let events = [highEvent, lowEvent].sort((a, b) => a.at - b.at);
-  const start = Date.now() - 3 * 86400000;
-  const end = Date.now() + 7 * 86400000;
-
-while (events[0].at > start) {
-  const first = events[0];
-  const previousType = first.type === "high" ? "low" : "high";
-
-  events.unshift({
-    at: first.at - halfCycle,
-    type: previousType,
-    height: previousType === "high" ? highEvent.height : lowEvent.height
-  });
-}
-
-while (events[events.length - 1].at < end + halfCycle) {
-  const last = events[events.length - 1];
-  const nextType = last.type === "high" ? "low" : "high";
-
-  events.push({
-    at: last.at + halfCycle,
-    type: nextType,
-    height: nextType === "high" ? highEvent.height : lowEvent.height
-  });
-}
-
+// Smooth curve through BOM's predicted highs and lows. Nothing is extrapolated:
+// dates outside the table have no tide.
+function predictedTide(now) {
+  const events = TIDES.map((e) => ({ at: e[0] * 60000, height: e[1] / 100 }));
+  const start = now - 4 * 86400000;
+  const end = now + 9 * 86400000;
   const points = [];
-  for (let at = start; at <= end; at += 30 * 60000) {
-    let i = 0;
-    while (i < events.length - 2 && events[i + 1].at < at) i++;
+  for (let i = 0; i < events.length - 1; i++) {
     const a = events[i];
     const b = events[i + 1];
-    const fraction = Math.max(0, Math.min(1, (at - a.at) / (b.at - a.at)));
-    const blend = (1 - Math.cos(Math.PI * fraction)) / 2;
-    points.push({
-      at: at,
-      height: a.height + (b.height - a.height) * blend
-    });
+    if (b.at < start || a.at > end || b.at - a.at > 86400000) continue;
+    for (let at = a.at; at < b.at; at += 30 * 60000) {
+      const blend = (1 - Math.cos(Math.PI * (at - a.at) / (b.at - a.at))) / 2;
+      points.push({ at: at, height: a.height + (b.height - a.height) * blend });
+    }
+    points.push({ at: b.at, height: b.height });
   }
-
-  return {
-    source: "BOM next high/low tide, extrapolated",
-    estimated: true,
-    nextHigh: highEvent,
-    nextLow: lowEvent,
-    points: points
-  };
+  if (!points.length) return null;
+  return { source: "BOM predictions, Melbourne (Williamstown)", estimated: false, points: points };
 }
 
 // ---------- put it all together ----------
@@ -415,7 +402,6 @@ async function buildWeather(params) {
 
   const feed = FORECAST_FEEDS[geohash];
   const jobs = {};
-  jobs.tides = fromBom("https://www.bom.gov.au/australia/tides/scripts/getNextTides.php?aac=VIC_TP020&offset=false&tz=Australia%2FMelbourne", "tide estimate", FORECAST_TTL);
   if (feed) {
     jobs.xml = fetchPrecis(feed);
   } else {
@@ -424,6 +410,9 @@ async function buildWeather(params) {
     jobs.hourly = fromBom(BOM_API + "/locations/" + geohash.slice(0, -1) + "/forecasts/3-hourly",
                           "3-hourly forecast", FORECAST_TTL);
   }
+  const fcBase = BOM_API + "/locations/" + geohash.slice(0, 6) + "/forecasts/";
+  jobs.tempHourly = fromBom(fcBase + "hourly", "hourly temperature", FORECAST_TTL);
+  jobs.temp3h = fromBom(fcBase + "3-hourly", "3-hourly temperature", FORECAST_TTL);
   if (params.product && params.station) {
     jobs.obs = fromBom(BOM_FWO + "/" + params.product + "/" + params.product + "." +
                        params.station + ".json", "observations", OBS_TTL);
@@ -466,6 +455,9 @@ async function buildWeather(params) {
   if (got.hourly) {
     try { hourly = readThreeHourly(got.hourly, local); } catch (e) { warnings.push(e.message); }
   }
+
+  const tempSeries = temperatureSeries(obs ? obs.rows : [],
+    readThreeHourly(got.tempHourly, local), readThreeHourly(got.temp3h, local));
 
   if (got.meteo) {
     try { meteo = readOpenMeteo(got.meteo); } catch (e) { warnings.push(e.message); }
@@ -595,8 +587,8 @@ async function buildWeather(params) {
     openMeteo: got.meteo && got.meteo.hourly ? { hours: (got.meteo.hourly.time || []).length, first: (got.meteo.hourly.time || [])[0] } : null
   };
 
-  const tide = got.tides ? makeEstimatedTide(got.tides) : null;
-  if (!tide) warnings.push("tide estimate: BOM next high/low data unavailable");
+  const tide = predictedTide(Date.now());
+  if (!tide) warnings.push("tide: no BOM table loaded for these dates");
 
   return {
     source: "Bureau of Meteorology",
@@ -607,6 +599,7 @@ async function buildWeather(params) {
     today: today,
     current: current,
     days: days,
+    tempSeries: tempSeries,
     tide: tide,
     issued: {
       observations: obs ? obs.issued : null,
