@@ -236,6 +236,24 @@ setInterval(updateDashboardDateTime, 1000);
      station:"95936",tz:"Australia/Melbourne",lat:-37.825,lon:144.981}
   ];
 
+  // Capital cities with a BOM station feed, so they get history as well.
+  var capitals = [
+    {name:"Sydney",geohash:"r3gx2gb",product:"IDN60901",
+     station:"94768",tz:"Australia/Sydney",lat:-33.86,lon:151.205},
+    {name:"Brisbane",geohash:"r7hgdt2",product:"IDQ60901",
+     station:"94576",tz:"Australia/Brisbane",lat:-27.48,lon:153.04},
+    {name:"Adelaide",geohash:"r1f933n",product:"IDS60901",
+     station:"94648",tz:"Australia/Adelaide",lat:-34.93,lon:138.58},
+    {name:"Perth",geohash:"qd66ktj",product:"IDW60901",
+     station:"94608",tz:"Australia/Perth",lat:-31.92,lon:115.87},
+    {name:"Hobart",geohash:"r22u084",product:"IDT60901",
+     station:"94970",tz:"Australia/Hobart",lat:-42.89,lon:147.33},
+    {name:"Darwin",geohash:"qvv167p",product:"IDD60901",
+     station:"94120",tz:"Australia/Darwin",lat:-12.42,lon:130.89},
+    {name:"Canberra",geohash:"r3dp5hh",product:"IDN60903",
+     station:"94926",tz:"Australia/Sydney",lat:-35.31,lon:149.2}
+  ];
+
   var locations = defaultLocations.slice(0);
   try {
     var saved = localStorage.getItem("mwm_locations_bom");
@@ -377,6 +395,13 @@ function loadWeather() {
       return;
     }
 
+    // Put timed values on the chosen city's clock, whatever this device's is.
+    var shift = typeof data.utcOffset === "number" ?
+      (data.utcOffset + new Date().getTimezoneOffset()) * 60000 : 0;
+    var timed = (data.tempSeries || []).concat(data.tide ? data.tide.points : []);
+    for (var n=0;n<timed.length;n++) timed[n].at += shift;
+    data.shift = shift;
+
     currentData = data;
 
     try {
@@ -509,13 +534,20 @@ function loadWeather() {
 function moonIllumination(dateString) {
     // Approximate lunar illumination from the known new moon epoch.
     // This is an astronomical calculation; it requires no external API.
-    var date = new Date(dateString + "T12:00:00");
+    var date = new Date(dayTime(dateString,12));
     var epoch = Date.UTC(2000,0,6,18,14,0);
     var synodicMonth = 29.530588853 * 24 * 60 * 60 * 1000;
     var phase = ((date.getTime() - epoch) / synodicMonth) % 1;
     if (phase < 0) phase += 1;
     return (1 - Math.cos(2 * Math.PI * phase)) / 2;
   }
+
+// A time on a calendar date. Built from numbers because older Safari reads
+// "2026-12-29T12:00:00" as UTC.
+function dayTime(date,hour) {
+  var d=date.split("-");
+  return new Date(+d[0],d[1]-1,+d[2],hour,0,0,0).getTime();
+}
 
 function drawChart(data) {
     var days=dailyValues(data);
@@ -525,8 +557,8 @@ function drawChart(data) {
     var plotW=W-left-right,plotH=H-top-bottom;
 
     // Local calendar boundaries keep the divisions aligned with Melbourne time/DST.
-    var firstDay = new Date(days[0].date + "T00:00:00");
-    var lastDay = new Date(days[days.length-1].date + "T00:00:00");
+    var firstDay = new Date(dayTime(days[0].date,0));
+    var lastDay = new Date(dayTime(days[days.length-1].date,0));
     lastDay.setDate(lastDay.getDate()+1);
     var fullStart = firstDay.getTime();
     var fullEnd = lastDay.getTime();
@@ -566,7 +598,7 @@ function drawChart(data) {
     // Midnight line through the chart when zoomed, behind the data.
     if (chartZoom > 1.35) {
       for (var md=0;md<days.length;md++) {
-        var mx=chartX(new Date(days[md].date+"T00:00:00").getTime());
+        var mx=chartX(dayTime(days[md].date,0));
         if (mx < left || mx > W-right) continue;
         html+='<line x1="'+mx+'" y1="'+top+'" x2="'+mx+'" y2="'+(top+plotH)+
           '" stroke="#3a3f47" stroke-width="3"/>';
@@ -580,7 +612,7 @@ function drawChart(data) {
     }
 
     if (todayIndex>=0) {
-      var todayAt = new Date(days[todayIndex].date + "T12:00:00").getTime();
+      var todayAt = dayTime(days[todayIndex].date,12);
       var tx=chartX(todayAt);
 
       if (tx >= left && tx <= W-right) {
@@ -594,10 +626,10 @@ function drawChart(data) {
     }
 
     for (var x=0;x<days.length;x++) {
-      var dateAt=new Date(days[x].date+"T00:00:00").getTime();   // label the start of the day
+      var dateAt=dayTime(days[x].date,0);   // label the start of the day
       var px=chartX(dateAt);
       if (px < left-1 || px > W-right+1) continue;
-      var date=new Date(days[x].date+"T12:00:00");
+      var date=new Date(dayTime(days[x].date,12));
 
       var label=("0"+date.getDate()).slice(-2)+
         "/"+("0"+(date.getMonth()+1)).slice(-2)+
@@ -652,7 +684,7 @@ function drawChart(data) {
 
         if (value===null) continue;
 
-        var pointAt=new Date(days[p].date+"T12:00:00").getTime();
+        var pointAt=dayTime(days[p].date,12);
         var xx=chartX(pointAt);
         var yy=top+plotH-((value-min)/(max-min))*plotH;
 
@@ -756,7 +788,7 @@ function drawChart(data) {
 
         if (currentTemp !== null && !isNaN(currentTemp)) {
 
-          var currentX = chartX(new Date().getTime());   // sits at the time now
+          var currentX = chartX(new Date().getTime()+(data.shift||0));   // sits at the time now
 
           var currentY = top + plotH -
             ((currentTemp - min) / (max - min)) * plotH;
@@ -807,7 +839,7 @@ function drawChart(data) {
       var moonStarted = false;
       for (var moonIndex=0; moonIndex<days.length; moonIndex++) {
         var illumination = moonIllumination(days[moonIndex].date);
-        var moonAt = new Date(days[moonIndex].date+"T12:00:00").getTime();
+        var moonAt = dayTime(days[moonIndex].date,12);
         var moonX = chartX(moonAt);
         var moonY = top + plotH - illumination * plotH;
         moonPath += (moonStarted ? "L" : "M") + moonX + "," + moonY + " ";
@@ -817,7 +849,7 @@ function drawChart(data) {
         '" fill="none" stroke="#f4f5f7" stroke-width="3" stroke-linejoin="round"/>';
       for (var moonDot=0; moonDot<days.length; moonDot++) {
         var dotIllumination = moonIllumination(days[moonDot].date);
-        var dotAt = new Date(days[moonDot].date+"T12:00:00").getTime();
+        var dotAt = dayTime(days[moonDot].date,12);
         var dotX = chartX(dotAt);
         var dotY = top + plotH - dotIllumination * plotH;
         html += '<circle cx="' + dotX + '" cy="' + dotY +
@@ -880,13 +912,21 @@ function drawChart(data) {
 
 
   function addLocation() {
-    if (locations.length >= 6) {
-      alert("You can save a maximum of six locations.");
+    if (locations.length >= 10) {
+      alert("You can save a maximum of ten locations.");
       return;
     }
 
-    var city = prompt("Enter an Australian town or suburb:");
+    var city = prompt("Enter a capital city, town or suburb:");
     if (!city || !city.replace(/^\s+|\s+$/g,"")) return;
+
+    var wanted = city.replace(/^\s+|\s+$/g,"").toLowerCase();
+    for (var c=0;c<capitals.length;c++) {
+      if (capitals[c].name.toLowerCase() === wanted) {
+        saveAndShow(capitals[c]);
+        return;
+      }
+    }
 
     el("status").innerHTML = "Searching for " + city + "...";
 
@@ -922,24 +962,27 @@ function drawChart(data) {
       }
 
       var place = results[choice];
-      for (var j=0;j<locations.length;j++) {
-        if (locations[j].geohash === place.geohash) {
-          alert("This location is already saved.");
-          loadWeather();
-          return;
-        }
-      }
-
-      locations.push({
+      saveAndShow({
         name: place.name + (place.state ? ", " + place.state : ""),
         geohash: place.geohash
       });
-
-      saveLocations();
-      selected = locations.length-1;
-      populateLocations();
-      loadWeather();
     });
+  }
+
+  function saveAndShow(entry) {
+    for (var j=0;j<locations.length;j++) {
+      if (locations[j].geohash === entry.geohash) {
+        selected = j;
+        populateLocations();
+        loadWeather();
+        return;
+      }
+    }
+    locations.push(entry);
+    saveLocations();
+    selected = locations.length-1;
+    populateLocations();
+    loadWeather();
   }
 
   function removeLocation() {
