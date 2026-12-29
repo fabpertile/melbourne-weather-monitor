@@ -904,7 +904,7 @@ function drawChart(data) {
 
   // Temporary diagnostics are enabled only with ?debugZoom=1.
   var chartElement = el("chart");
-  var zoomDebug = /(?:\\?|&)debugZoom=1(?:&|$)/.test(window.location.search);
+  var zoomDebug = /(?:\?|&)debugZoom=1(?:&|$)/.test(window.location.search);
   var zoomDebugCount = 0;
   var zoomDebugPanel = null;
   if (zoomDebug) {
