@@ -236,8 +236,10 @@ setInterval(updateDashboardDateTime, 1000);
      station:"95936",tz:"Australia/Melbourne",lat:-37.825,lon:144.981}
   ];
 
-  // Capital cities with a BOM station feed, so they get history as well.
+  // Places added by name, straight from their BOM station feed.
   var capitals = [
+    {name:"Tullamarine",geohash:"r1qcxwm",product:"IDV60901",
+     station:"94866",tz:"Australia/Melbourne",lat:-37.67,lon:144.83},
     {name:"Sydney",geohash:"r3gx2gb",product:"IDN60901",
      station:"94768",tz:"Australia/Sydney",lat:-33.86,lon:151.205},
     {name:"Brisbane",geohash:"r7hgdt2",product:"IDQ60901",
