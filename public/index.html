@@ -89,7 +89,8 @@ button { cursor:pointer; }
 .legend label { font-size:11px; color:#c4c8ce; white-space:nowrap; }
 .legend input { vertical-align:middle; margin-right:4px; }
 svg { display:block; width:100%; height:auto; overflow:visible; }
-#chart { -webkit-user-select:none; -webkit-touch-callout:none; }
+#chartWrap { -webkit-user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent; }
+#chart * { pointer-events:none; }
 .gridline { stroke:#3a3f47; stroke-width:1; }
 .axis-text { fill:#9ba2ad; font-size:10px; }
 .today-line { stroke:#c7cbd1; stroke-width:1.2; stroke-dasharray:4 4; opacity:.65; }
@@ -189,9 +190,11 @@ svg { display:block; width:100%; height:auto; overflow:visible; }
     <label><input type="checkbox" id="showTide" checked> <span style="color:#315f9e">Tide (estimated)</span></label>
   </div>
 
+  <div id="chartWrap">
   <svg id="chart" viewBox="0 0 1100 390" preserveAspectRatio="none">
     <text x="550" y="190" text-anchor="middle" class="axis-text">Waiting for weather data...</text>
   </svg>
+  </div>
   <div class="status" id="status">Connecting to weather service...</div>
   <div class="status" id="note"></div>
 </div>
@@ -580,12 +583,14 @@ function drawChart(data) {
       var todayAt = new Date(days[todayIndex].date + "T12:00:00").getTime();
       var tx=chartX(todayAt);
 
+      if (tx >= left && tx <= W-right) {
       html+='<line x1="'+tx+'" y1="'+top+
         '" x2="'+tx+'" y2="'+(top+plotH)+
         '" class="today-line"/>';
 
       html+='<text x="'+(tx+5)+'" y="17" class="today-text">TODAY</text>';
       obstacles.push({l:tx+3,r:tx+42,t:5,b:21});
+      }
     }
 
     for (var x=0;x<days.length;x++) {
@@ -601,6 +606,12 @@ function drawChart(data) {
       html+='<text x="'+px+'" y="'+(H-22)+
         '" text-anchor="middle" class="axis-text">'+label+'</text>';
     }
+
+    // Curves keep their off-screen points; the clip trims them at the plot edges.
+    html+='<defs><clipPath id="plotClip"><rect x="'+(left-8)+'" y="0" width="'+
+      (plotW+16)+'" height="'+(top+plotH+12)+'"/></clipPath></defs>'+
+      '<g clip-path="url(#plotClip)">';
+    function inView(px) { return px >= left-1 && px <= W-right+1; }
 
     for (var s=0;s<series.length;s++) {
       var ser=series[s];
@@ -641,7 +652,6 @@ function drawChart(data) {
 
         var pointAt=new Date(days[p].date+"T12:00:00").getTime();
         var xx=chartX(pointAt);
-        if (xx < left-30 || xx > W-right+30) continue;
         var yy=top+plotH-((value-min)/(max-min))*plotH;
 
         points.push({x:xx,y:yy,value:value,
@@ -702,7 +712,7 @@ function drawChart(data) {
               '" r="3.2" fill="#70c9f2"/>';
           }
 
-          labels.push({x:minPt.x,y:minPt.y,text:number(minPt.value,1),color:"#70c9f2",dir:1});
+          if (inView(minPt.x)) labels.push({x:minPt.x,y:minPt.y,text:number(minPt.value,1),color:"#70c9f2",dir:1});
         }
       }
 
@@ -729,7 +739,7 @@ function drawChart(data) {
             '" r="3.2" fill="'+ser.color+'"/>';
         }
 
-        labels.push({x:pt.x,y:pt.y,text:number(pt.value,ser.key==="pressure"?0:1),color:ser.color,dir:-1});
+        if (inView(pt.x)) labels.push({x:pt.x,y:pt.y,text:number(pt.value,ser.key==="pressure"?0:1),color:ser.color,dir:-1});
       }
 
       // CURRENT TEMPERATURE MARKER
@@ -773,7 +783,7 @@ function drawChart(data) {
       var tideStarted = false;
       for (var tideIndex=0; tideIndex<data.tide.points.length; tideIndex++) {
         var tidePoint = data.tide.points[tideIndex];
-        if (tidePoint.at < tideStart || tidePoint.at > tideEnd) continue;
+        if (tidePoint.at < fullStart || tidePoint.at > fullEnd) continue;
         var tideX = left + plotW * (tidePoint.at - tideStart) / (tideEnd - tideStart);
         var tideY = top + plotH - ((tidePoint.height - tideMin) / (tideMax - tideMin)) * plotH;
         tidePath += (tideStarted ? "L" : "M") + tideX + "," + tideY + " ";
@@ -793,7 +803,6 @@ function drawChart(data) {
         var illumination = moonIllumination(days[moonIndex].date);
         var moonAt = new Date(days[moonIndex].date+"T12:00:00").getTime();
         var moonX = chartX(moonAt);
-        if (moonX < left-1 || moonX > W-right+1) continue;
         var moonY = top + plotH - illumination * plotH;
         moonPath += (moonStarted ? "L" : "M") + moonX + "," + moonY + " ";
         moonStarted = true;
@@ -804,7 +813,6 @@ function drawChart(data) {
         var dotIllumination = moonIllumination(days[moonDot].date);
         var dotAt = new Date(days[moonDot].date+"T12:00:00").getTime();
         var dotX = chartX(dotAt);
-        if (dotX < left-1 || dotX > W-right+1) continue;
         var dotY = top + plotH - dotIllumination * plotH;
         html += '<circle cx="' + dotX + '" cy="' + dotY +
           '" r="2.7" fill="#f4f5f7"/>';
@@ -813,8 +821,10 @@ function drawChart(data) {
 
     html += placeLabels(labels,obstacles,12,top+plotH+10);
 
-    // Three-hour local-time divisions appear only when the timeline is zoomed.
-    if (chartZoom > 1.35) {
+    html += '</g>';
+
+    // Three-hour local-time divisions, with a bolder mark at midday.
+    if (days.length) {
       var tickDay = new Date(visibleStart);
       tickDay.setHours(0,0,0,0);
       for (var dayCount=0; dayCount<12; dayCount++) {
@@ -828,17 +838,15 @@ function drawChart(data) {
           var midday = tickHour===12;
           html += '<line x1="'+tickX+'" y1="'+(H-bottom+3)+
             '" x2="'+tickX+'" y2="'+(H-bottom+(midday?14:7))+
-            '" stroke="'+(midday?"#c7cbd1":"#747d89")+
-            '" stroke-width="'+(midday?2:1)+'"/>';
-          if (midday) html += '<text x="'+tickX+'" y="'+(H-4)+
+            '" stroke="'+(midday?"#ffffff":"#747d89")+
+            '" stroke-width="'+(midday?3:1)+'"/>';
+          if (midday && chartZoom > 1.35) html += '<text x="'+tickX+'" y="'+(H-4)+
             '" text-anchor="middle" class="axis-text">12:00</text>';
         }
         tickDay.setDate(tickDay.getDate()+1);
       }
     }
 
-    // Transparent hit surface catches touches even between plotted lines.
-    html += '<rect x="0" y="0" width="1100" height="390" fill="#000" fill-opacity="0" pointer-events="all"/>';
     svg.innerHTML = html;
   }
 
@@ -921,13 +929,12 @@ function drawChart(data) {
     loadWeather();
   }
 
-  // iPad Safari: standard two-finger pinch zooms the timeline; midpoint movement pans.
-  var chartElement = el("chart");
+  // Touch: two fingers pinch-zoom and pan, one finger pans when zoomed,
+  // double tap resets. Listeners sit on the wrapper, which is never redrawn.
+  var chartElement = el("chartWrap");
+  var MAX_ZOOM = 48;  // about five and a half hours across the screen
+  var lastTap = 0;
   function clampChart(value,min,max) { return Math.max(min,Math.min(max,value)); }
-  function chartTouchFraction(pageX,rect) {
-    var svgX = (pageX-rect.left-window.pageXOffset)/rect.width*1100;
-    return clampChart((svgX-35)/1045,0,1);
-  }
   function scheduleChartDraw() {
     if (chartRenderPending || !currentData) return;
     chartRenderPending = true;
@@ -935,44 +942,86 @@ function drawChart(data) {
     if (window.requestAnimationFrame) window.requestAnimationFrame(render);
     else window.setTimeout(render,16);
   }
-  chartElement.addEventListener("touchstart",function(event) {
-    if (!currentData || event.touches.length!==2) return;
-    event.preventDefault();
+  // Position of a page X coordinate across the plot area, 0 to 1 (unclamped).
+  function plotFraction(pageX) {
     var rect=chartElement.getBoundingClientRect();
-    var midpoint=(event.touches[0].pageX+event.touches[1].pageX)/2;
-    var fraction=chartTouchFraction(midpoint,rect);
-    var dx=event.touches[0].pageX-event.touches[1].pageX;
-    var dy=event.touches[0].pageY-event.touches[1].pageY;
-    var visibleSpan=chartFullSpan/chartZoom;
-    var visibleStart=chartFullStart+(chartFullSpan-visibleSpan)*chartCenter;
-    chartTouch={distance:Math.max(1,Math.sqrt(dx*dx+dy*dy)),zoom:chartZoom,
-      anchorTime:visibleStart+fraction*visibleSpan};
-  },false);
-  chartElement.addEventListener("touchmove",function(event) {
-    if (!chartTouch || event.touches.length!==2) return;
-    event.preventDefault();
-    var rect=chartElement.getBoundingClientRect();
-    var midpoint=(event.touches[0].pageX+event.touches[1].pageX)/2;
-    var fraction=chartTouchFraction(midpoint,rect);
-    var dx=event.touches[0].pageX-event.touches[1].pageX;
-    var dy=event.touches[0].pageY-event.touches[1].pageY;
-    var distance=Math.sqrt(dx*dx+dy*dy);
-    var pinchRatio=distance/chartTouch.distance;
-    var nextZoom=clampChart(chartTouch.zoom*Math.pow(pinchRatio,2.0),1,48);
-    var nextSpan=chartFullSpan/nextZoom;
-    if (nextZoom<=1.001) {
+    var svgX=(pageX-rect.left-window.pageXOffset)/rect.width*1100;
+    return (svgX-35)/1045;
+  }
+  // Show the chart at this zoom with anchorTime held under the given position.
+  function setView(zoom,anchorTime,fraction) {
+    zoom=clampChart(zoom,1,MAX_ZOOM);
+    if (zoom<=1.001) {
       chartZoom=1;
       chartCenter=0.5;
     } else {
-      var nextStart=chartTouch.anchorTime-fraction*nextSpan;
-      chartZoom=nextZoom;
-      chartCenter=clampChart((nextStart-chartFullStart)/(chartFullSpan-nextSpan),0,1);
+      var span=chartFullSpan/zoom;
+      chartZoom=zoom;
+      chartCenter=clampChart((anchorTime-fraction*span-chartFullStart)/(chartFullSpan-span),0,1);
     }
     scheduleChartDraw();
+  }
+  function startGesture(touches) {
+    var two=touches.length>1;
+    var x=two ? (touches[0].pageX+touches[1].pageX)/2 : touches[0].pageX;
+    var y=touches[0].pageY;
+    var distance=1;
+    if (two) {
+      var dx=touches[0].pageX-touches[1].pageX;
+      var dy=touches[0].pageY-touches[1].pageY;
+      distance=Math.max(1,Math.sqrt(dx*dx+dy*dy));
+    }
+    var span=chartFullSpan/chartZoom;
+    var start=chartFullStart+(chartFullSpan-span)*chartCenter;
+    chartTouch={fingers:two?2:1,x:x,y:y,distance:distance,zoom:chartZoom,
+      anchorTime:start+plotFraction(x)*span,moved:false,panning:two};
+  }
+  chartElement.addEventListener("touchstart",function(event) {
+    if (!currentData) return;
+    if (event.touches.length>1) { event.preventDefault(); lastTap=0; }
+    startGesture(event.touches);
   },false);
-  function endChartTouch() { chartTouch=null; }
-  chartElement.addEventListener("touchend",endChartTouch,false);
-  chartElement.addEventListener("touchcancel",endChartTouch,false);
+  chartElement.addEventListener("touchmove",function(event) {
+    var t=event.touches;
+    if (!chartTouch || (t.length>1 ? 2 : 1)!==chartTouch.fingers) return;
+    if (chartTouch.fingers===2) {
+      event.preventDefault();
+      var dx=t[0].pageX-t[1].pageX;
+      var dy=t[0].pageY-t[1].pageY;
+      chartTouch.moved=true;
+      setView(chartTouch.zoom*Math.sqrt(dx*dx+dy*dy)/chartTouch.distance,
+        chartTouch.anchorTime,plotFraction((t[0].pageX+t[1].pageX)/2));
+      return;
+    }
+    var mx=t[0].pageX-chartTouch.x;
+    var my=t[0].pageY-chartTouch.y;
+    if (!chartTouch.panning) {
+      // Sideways drags pan the chart; up and down still scrolls the page.
+      // iOS 9 only lets the first move cancel scrolling, so decide at once.
+      if (chartZoom>1 && Math.abs(mx)>Math.abs(my)) chartTouch.panning=true;
+      else {
+        if (Math.abs(mx)>8 || Math.abs(my)>8) chartTouch.moved=true;
+        return;
+      }
+    }
+    event.preventDefault();
+    if (Math.abs(mx)>8) chartTouch.moved=true;
+    setView(chartZoom,chartTouch.anchorTime,plotFraction(t[0].pageX));
+  },false);
+  chartElement.addEventListener("touchend",function(event) {
+    if (event.touches.length) {       // one pinch finger lifted: carry on panning
+      startGesture(event.touches);
+      chartTouch.moved=true;
+      return;
+    }
+    if (chartTouch && chartTouch.fingers===1 && !chartTouch.moved) {
+      var now=new Date().getTime();
+      if (now-lastTap<350) { setView(1,0,0); lastTap=0; }
+      else lastTap=now;
+    }
+    chartTouch=null;
+  },false);
+  chartElement.addEventListener("touchcancel",function() { chartTouch=null; },false);
   chartElement.addEventListener("gesturestart",function(event) { event.preventDefault(); },false);
   chartElement.addEventListener("gesturechange",function(event) { event.preventDefault(); },false);
   chartElement.addEventListener("gestureend",function(event) { event.preventDefault(); },false);
