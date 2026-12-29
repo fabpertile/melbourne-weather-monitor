@@ -957,7 +957,8 @@ function drawChart(data) {
     var dx=event.touches[0].pageX-event.touches[1].pageX;
     var dy=event.touches[0].pageY-event.touches[1].pageY;
     var distance=Math.sqrt(dx*dx+dy*dy);
-    var nextZoom=clampChart(chartTouch.zoom*distance/chartTouch.distance,1,24);
+    var pinchRatio=distance/chartTouch.distance;
+    var nextZoom=clampChart(chartTouch.zoom*Math.pow(pinchRatio,2.0),1,48);
     var nextSpan=chartFullSpan/nextZoom;
     if (nextZoom<=1.001) {
       chartZoom=1;
