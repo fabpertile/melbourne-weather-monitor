@@ -919,7 +919,7 @@ function drawChart(data) {
       return;
     }
 
-    var city = prompt("Enter a capital city, town or suburb:");
+    var city = prompt("Enter a town or weather station name:");
     if (!city || !city.replace(/^\s+|\s+$/g,"")) return;
 
     var wanted = city.replace(/^\s+|\s+$/g,"").toLowerCase();
@@ -966,7 +966,12 @@ function drawChart(data) {
       var place = results[choice];
       saveAndShow({
         name: place.name + (place.state ? ", " + place.state : ""),
-        geohash: place.geohash
+        geohash: place.geohash,
+        product: place.product,
+        station: place.station,
+        tz: place.tz,
+        lat: place.lat,
+        lon: place.lon
       });
     });
   }
