@@ -124,6 +124,17 @@ function addDays(dateStr, n) {
   return new Date(Date.UTC(a[0], a[1] - 1, a[2] + n)).toISOString().slice(0, 10);
 }
 
+// Minutes this time zone is ahead of UTC right now.
+function utcOffset(tz) {
+  const now = new Date();
+  const parts = {};
+  new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric",
+    month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" })
+    .formatToParts(now).forEach((p) => { parts[p.type] = +p.value; });
+  const wall = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
+  return Math.round((wall - now.getTime()) / 60000);
+}
+
 // ---------- observations (BOM 72-hour station feed) ----------
 
 function readObservations(raw) {
@@ -199,6 +210,74 @@ function utcStamp(s) {
   return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5]) : null;
 }
 
+// ---------- nearest station, for any BOM locality ----------
+
+const STATE_LETTER = { VIC: "V", NSW: "N", ACT: "N", QLD: "Q", SA: "S", WA: "W", TAS: "T", NT: "D" };
+const MAX_STATION_KM = 100;
+
+function distanceKm(lat1, lon1, lat2, lon2) {
+  const rad = Math.PI / 180;
+  const x = (lon2 - lon1) * rad * Math.cos((lat1 + lat2) * rad / 2);
+  const y = (lat2 - lat1) * rad;
+  return Math.sqrt(x * x + y * y) * 6371;
+}
+
+// Stations in the state observation file that report a temperature, nearest first.
+function nearestStations(xml, lat, lon) {
+  const found = [];
+  const re = /<station\b([^>]*)>([\s\S]*?)<\/station>/g;
+  let m;
+  while ((m = re.exec(xml))) {
+    const wmo = xmlAttr(m[1], "wmo-id");
+    const sLat = num(xmlAttr(m[1], "lat"));
+    const sLon = num(xmlAttr(m[1], "lon"));
+    if (!wmo || sLat === null || sLon === null || m[2].indexOf('type="air_temperature"') < 0) continue;
+    const km = distanceKm(lat, lon, sLat, sLon);
+    if (km <= MAX_STATION_KM) found.push({ wmo: wmo, km: km, pressure: /type="(msl_)?pres/.test(m[2]) });
+  }
+  return found.sort((a, b) => a.km - b.km);
+}
+
+// 72-hour history from the closest station that has one. A slightly farther
+// station is preferred when the closest does not measure pressure.
+async function nearestObservations(state, lat, lon) {
+  const letter = STATE_LETTER[state];
+  if (!letter) throw new Error("observations: no station list for this location");
+  const xml = await fromBom(BOM_FWO + "/ID" + letter + "60920.xml", "station list", OBS_TTL, true);
+  const near = nearestStations(xml, lat, lon);
+  if (near.length && !near[0].pressure) {
+    const better = near.findIndex((s) => s.pressure && s.km <= near[0].km + 15);
+    if (better > 0) near.unshift(near.splice(better, 1)[0]);
+  }
+  const products = ["ID" + letter + "60801"];
+  if (letter === "N") products.push("IDN60903");   // Canberra area
+  for (const station of near.slice(0, 3)) {
+    for (const product of products) {
+      try {
+        const raw = await fromBom(BOM_FWO + "/" + product + "/" + product + "." + station.wmo + ".json",
+                                  "observations", OBS_TTL);
+        if (readObservations(raw).rows.length) return raw;
+      } catch (e) { /* try the next one */ }
+    }
+  }
+  throw new Error("observations: no BOM station history within " + MAX_STATION_KM + " km");
+}
+
+// Centre of a geohash, if BOM's location record has no coordinates.
+function geohashCentre(hash) {
+  const chars = "0123456789bcdefghjkmnpqrstuvwxyz";
+  const lat = [-90, 90], lon = [-180, 180];
+  let even = true;
+  for (const c of hash) {
+    for (let bit = 16; bit; bit >>= 1) {
+      const range = even ? lon : lat;
+      range[chars.indexOf(c) & bit ? 0 : 1] = (range[0] + range[1]) / 2;
+      even = !even;
+    }
+  }
+  return { lat: (lat[0] + lat[1]) / 2, lon: (lon[0] + lon[1]) / 2 };
+}
+
 // ---------- forecast (BOM weather API) ----------
 
 function readDaily(raw, local) {
@@ -255,7 +334,7 @@ function xmlAttr(attrs, name) {
 function readPrecisXml(xml, feed) {
   // 1. find the right town: prefer the exact area code, else the same name
   const areas = [];
-  const areaRe = /<area\b([^>]*)>([\s\S]*?)<\/area>/g;
+  const areaRe = /<area\b([^>]*[^>\/])>([\s\S]*?)<\/area>/g;   // skips <area .../>
   let m, byCode = null, byName = null;
   while ((m = areaRe.exec(xml))) {
     const type = xmlAttr(m[1], "type");
@@ -375,6 +454,64 @@ function predictedTide(now) {
 
 // ---------- put it all together ----------
 
+// Places other than Melbourne: BOM's statewide forecast file lists a 7-day
+// forecast for a set of towns. Use the listed town closest to the place.
+const STATE_FORECASTS = {
+  D: "IDD10207", N: "IDN11060", Q: "IDQ11295", S: "IDS10044",
+  T: "IDT16710", V: "IDV10753", W: "IDW14199"
+};
+const MAX_FORECAST_KM = 150;
+
+// The forecast file has no coordinates, so each town is located by the weather
+// stations that carry its name ("Geelong" -> "Geelong Racecourse").
+function nearestForecastTown(precisXml, stationXml, lat, lon) {
+  const stations = [];
+  const stationRe = /<station\b([^>]*)>/g;
+  let m;
+  while ((m = stationRe.exec(stationXml))) {
+    const name = xmlAttr(m[1], "description") || xmlAttr(m[1], "stn-name");
+    const sLat = num(xmlAttr(m[1], "lat"));
+    const sLon = num(xmlAttr(m[1], "lon"));
+    if (name && sLat !== null && sLon !== null) {
+      stations.push({ name: name.toLowerCase(), km: distanceKm(lat, lon, sLat, sLon) });
+    }
+  }
+
+  let best = null;
+  const areaRe = /<area\b([^>]*)>/g;
+  while ((m = areaRe.exec(precisXml))) {
+    if (xmlAttr(m[1], "type") !== "location") continue;
+    const aac = xmlAttr(m[1], "aac");
+    const area = xmlAttr(m[1], "description");
+    if (!area) continue;
+    const town = area.toLowerCase();
+    stations.forEach((s) => {
+      const matches = s.name.indexOf(town) === 0 && !/[a-z]/.test(s.name.charAt(town.length));
+      if (matches && s.km <= MAX_FORECAST_KM && (!best || s.km < best.km)) {
+        best = { aac: aac, area: area, km: s.km };
+      }
+    });
+  }
+  return best;
+}
+
+async function fetchTownForecast(letter, lat, lon) {
+  const product = STATE_FORECASTS[letter];
+  if (!product || lat === null || lon === null) {
+    throw new Error("forecast: no state or coordinates for this location");
+  }
+  const files = await Promise.all([
+    fromBom(BOM_FWO + "/" + product + ".xml", "forecast " + product, FORECAST_TTL, true),
+    fromBom(BOM_FWO + "/ID" + letter + "60920.xml", "station list", OBS_TTL, true)
+  ]);
+  const town = nearestForecastTown(files[0], files[1], lat, lon);
+  if (!town) throw new Error("forecast: no BOM forecast town near this location");
+  const parsed = readPrecisXml(files[0], town);
+  parsed.product = product;
+  parsed.area = town.area;
+  return parsed;
+}
+
 async function buildWeather(params) {
   const geohash = params.geohash;
   const warnings = [];
@@ -383,7 +520,8 @@ async function buildWeather(params) {
   let lat = params.lat;
   let lon = params.lon;
   let place = null;
-  if (!tz || lat === null || lon === null) {
+  const findStation = !(params.product && params.station) && !FORECAST_FEEDS[geohash];
+  if (!tz || lat === null || lon === null || findStation) {
     try {
       const loc = await fromBom(BOM_API + "/locations/" + geohash, "location", LOOKUP_TTL);
       place = loc && loc.data;
@@ -405,8 +543,10 @@ async function buildWeather(params) {
   if (feed) {
     jobs.xml = fetchPrecis(feed);
   } else {
-    jobs.daily = fromBom(BOM_API + "/locations/" + geohash + "/forecasts/daily",
-                         "forecast", FORECAST_TTL);
+    // The station product ("IDN60901") or the state name gives the state.
+    const letter = params.product ? params.product.charAt(2) : STATE_LETTER[place && place.state];
+    const at = lat !== null && lon !== null ? { lat: lat, lon: lon } : geohashCentre(geohash);
+    jobs.xml = fetchTownForecast(letter, at.lat, at.lon);
     jobs.hourly = fromBom(BOM_API + "/locations/" + geohash.slice(0, -1) + "/forecasts/3-hourly",
                           "3-hourly forecast", FORECAST_TTL);
   }
@@ -415,13 +555,25 @@ async function buildWeather(params) {
   jobs.temp3h = fromBom(fcBase + "3-hourly", "3-hourly temperature", FORECAST_TTL);
   if (params.product && params.station) {
     jobs.obs = fromBom(BOM_FWO + "/" + params.product + "/" + params.product + "." +
-                       params.station + ".json", "observations", OBS_TTL);
+                       params.station + ".json", "observations", OBS_TTL)
+      .catch((e) => {
+        // no history file for this station: use the nearest one that has it
+        if (lat === null || lon === null) throw e;
+        const letter = params.product.charAt(2);
+        return nearestObservations(Object.keys(STATE_LETTER).find((k) => STATE_LETTER[k] === letter), lat, lon);
+      });
   } else {
     jobs.now = fromBom(BOM_API + "/locations/" + geohash + "/observations",
                        "current observation", OBS_TTL);
+    if (findStation) {
+      const at = lat !== null && lon !== null ? { lat: lat, lon: lon } : geohashCentre(geohash);
+      jobs.obs = nearestObservations(place && place.state, at.lat, at.lon);
+    }
   }
 
-  if (lat !== null && lon !== null) {
+  if (!feed) {
+    // other locations are BOM only
+  } else if (lat !== null && lon !== null) {
     jobs.meteo = fromBom(OPEN_METEO + "?latitude=" + lat + "&longitude=" + lon +
       "&hourly=temperature_2m,relative_humidity_2m,pressure_msl,uv_index,wind_speed_10m" +
       "&past_days=" + HISTORY_DAYS + "&forecast_days=" + (FORECAST_DAYS + 1) +
@@ -444,7 +596,8 @@ async function buildWeather(params) {
   }
   if (got.xml) {
     daily = got.xml;
-    forecastSource = "BOM forecast file " + got.xml.product;
+    forecastSource = "BOM forecast file " + got.xml.product +
+      (got.xml.area ? " (" + got.xml.area + ")" : "");
   } else if (got.daily) {
     try {
       daily = readDaily(got.daily, local);
@@ -587,12 +740,14 @@ async function buildWeather(params) {
     openMeteo: got.meteo && got.meteo.hourly ? { hours: (got.meteo.hourly.time || []).length, first: (got.meteo.hourly.time || [])[0] } : null
   };
 
-  const tide = predictedTide(Date.now());
-  if (!tide) warnings.push("tide: no BOM table loaded for these dates");
+  // The tide table is for Williamstown, so only Melbourne gets a tide.
+  const tide = feed ? predictedTide(Date.now()) : null;
+  if (feed && !tide) warnings.push("tide: no BOM table loaded for these dates");
 
   return {
     source: "Bureau of Meteorology",
     timezone: tz,
+    utcOffset: utcOffset(tz),
     place: place ? { name: place.name, state: place.state } : null,
     station: obs ? obs.station : null,
     forecastSource: forecastSource,
@@ -611,15 +766,70 @@ async function buildWeather(params) {
   };
 }
 
+// Town search over the weather stations in BOM's state observation files.
+function geohashEncode(lat, lon, length) {
+  const chars = "0123456789bcdefghjkmnpqrstuvwxyz";
+  const latR = [-90, 90], lonR = [-180, 180];
+  let hash = "", bits = 0, n = 0, even = true;
+  while (hash.length < length) {
+    const r = even ? lonR : latR;
+    const mid = (r[0] + r[1]) / 2;
+    const high = (even ? lon : lat) >= mid;
+    r[high ? 0 : 1] = mid;
+    n = n * 2 + (high ? 1 : 0);
+    even = !even;
+    if (++bits === 5) { hash += chars.charAt(n); bits = 0; n = 0; }
+  }
+  return hash;
+}
+
+const STATE_NAMES = { D: "NT", N: "NSW", Q: "QLD", S: "SA", T: "TAS", V: "VIC", W: "WA" };
+
+function findStations(xml, letter, term) {
+  const found = [];
+  const re = /<station\b([^>]*)>/g;
+  let m;
+  while ((m = re.exec(xml))) {
+    const name = xmlAttr(m[1], "description") || xmlAttr(m[1], "stn-name");
+    if (!name || name.toLowerCase().indexOf(term) < 0) continue;
+    const wmo = xmlAttr(m[1], "wmo-id");
+    const lat = num(xmlAttr(m[1], "lat"));
+    const lon = num(xmlAttr(m[1], "lon"));
+    if (!/^\d{5,6}$/.test(wmo || "") || lat === null || lon === null) continue;
+    found.push({
+      name: name.replace(/&amp;/g, "&").replace(/&apos;/g, "'"),
+      state: /canberra|tuggeranong/i.test(name) ? "ACT" : STATE_NAMES[letter],
+      geohash: geohashEncode(lat, lon, 7),
+      product: "ID" + letter + "60801",
+      station: wmo,
+      tz: xmlAttr(m[1], "tz") || "",
+      lat: lat,
+      lon: lon
+    });
+  }
+  return found;
+}
+
 async function searchPlaces(q) {
-  const raw = await fromBom(BOM_API + "/locations?search=" + encodeURIComponent(q),
-                            "search", LOOKUP_TTL);
-  const items = Array.isArray(raw && raw.data) ? raw.data : [];
-  return {
-    results: items.slice(0, 8).map((p) => ({
-      name: p.name, state: p.state || "", postcode: p.postcode || "", geohash: p.geohash
-    })).filter((p) => p.name && p.geohash)
-  };
+  const term = q.toLowerCase();
+  const letters = Object.keys(STATE_NAMES);
+  const settled = await Promise.allSettled(letters.map((letter) =>
+    fromBom(BOM_FWO + "/ID" + letter + "60920.xml", "station list", LOOKUP_TTL, true)));
+  let found = [], answered = 0, problem = "";
+  settled.forEach((r, i) => {
+    if (r.status === "fulfilled") {
+      answered++;
+      found = found.concat(findStations(r.value, letters[i], term));
+    } else {
+      problem = r.reason.message;
+    }
+  });
+  if (!answered) throw new Error(problem);
+
+  // names that start with the search text come first
+  const rank = (p) => p.name.toLowerCase().indexOf(term) === 0 ? 0 : 1;
+  found.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  return { results: found.slice(0, 15) };
 }
 
 // ---------- routing ----------
